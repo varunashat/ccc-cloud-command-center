@@ -810,7 +810,7 @@ class Handler(BaseHTTPRequestHandler):
  def log_message(self,*args): pass
  def send(self,code,body,ctype='application/json'):
   data=body.encode() if isinstance(body,str) else json.dumps(body).encode()
-  self.send_response(code); self.send_header('Content-Type',ctype+'; charset=utf-8'); self.send_header('Content-Length',str(len(data))); self.send_header('X-Content-Type-Options','nosniff'); self.send_header('Cache-Control','no-store'); self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'" + ("; connect-src 'self' http://127.0.0.1:8766" if getattr(self, '_local_dms_dashboard', False) else "")); self.end_headers(); self.wfile.write(data)
+  self.send_response(code); self.send_header('Content-Type',ctype+'; charset=utf-8'); self.send_header('Content-Length',str(len(data))); self.send_header('X-Content-Type-Options','nosniff'); self.send_header('Cache-Control','no-store'); self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'" + ("; connect-src 'self' http://127.0.0.1:8766" if getattr(self, '_local_dms_dashboard', False) else "")); self.end_headers(); self.wfile.write(data)
  def download(self,p):
   types={'.xlsx':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','.html':'text/html','.json':'application/json','.txt':'text/plain'}
   data=p.read_bytes()

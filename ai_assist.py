@@ -507,6 +507,11 @@ def install(handler_cls):
         boq_compliance.install(handler_cls)
     except Exception:
         logging.warning('boq compliance not installed', exc_info=True)
+    try:                                                  # one enterprise look and shell for every page
+        import ui_enterprise
+        ui_enterprise.install(handler_cls)
+    except Exception:
+        logging.warning('ui_enterprise not installed', exc_info=True)
     try:                                                  # installable app (PWA): manifest, service worker, icons
         import pwa
         pwa.install(handler_cls)
