@@ -409,7 +409,7 @@
       table(panel, rows);
       const dl = document.createElement("div");
       dl.className = "hub-run";
-      dl.append(element("strong", "Download latest PDF report"));
+      dl.append(element("strong", "Basic inventory report (counts only)"));
       overviewData.customers.forEach((c) =>
         control(dl, c.customer, async () => {
           status.textContent = "Building report for " + c.customer + "...";
@@ -429,6 +429,47 @@
     }
     parent.append(panel);
   }
+  let wafHistory = null;
+  async function loadWaf() {
+    try {
+      const r = await fetch("/ai/waf/history");
+      wafHistory = r.ok ? (await r.json()).history || [] : [];
+    } catch (e) { wafHistory = []; }
+    if (location.hash === "#hub") render();
+  }
+  function wafPanel(parent) {
+    const panel = document.createElement("section");
+    panel.className = "panel";
+    panel.append(element("h2", "Detailed Well-Architected assessment and report"));
+    panel.append(element("p", "Reads every service's own 30-day metrics, the landing zone, network, security, backup and modernization evidence, scores the five Well-Architected pillars, and gives resize, scale and saving actions per resource. Use this for the customer report."));
+    const go = element("a", "Run detailed assessment");
+    go.href = "/waf-assessment";
+    go.className = "btn";
+    go.style.cssText = "display:inline-block;text-decoration:none;margin:6px 0";
+    panel.append(go);
+    const rows = wafHistory || [];
+    if (rows.length) {
+      const t = document.createElement("table");
+      const h = document.createElement("tr");
+      ["When (UTC)", "Customer", "Findings", "Saving / month", "Report"].forEach((x) => h.append(element("th", x)));
+      t.append(h);
+      rows.slice(0, 15).forEach((r) => {
+        const tr = document.createElement("tr");
+        [String(r.time || "").replace("T", " ").slice(0, 16), r.customer, String(r.findings), String(Math.round(r.saving || 0))].forEach((x) => tr.append(element("td", x)));
+        const td = document.createElement("td");
+        for (const [label, path] of [["PDF", "/ai/waf/pdf?id="], ["Excel", "/ai/waf/xlsx?id="]]) {
+          const a = element("a", label + " ");
+          a.href = path + r.id;
+          a.style.marginRight = "10px";
+          td.append(a);
+        }
+        tr.append(td);
+        t.append(tr);
+      });
+      panel.append(t);
+    } else panel.append(element("small", "No detailed assessments run yet."));
+    parent.append(panel);
+  }
   function render() {
     const hash = location.hash;
     // The deployment chat must survive background refreshes: rebuilding it wiped what the user was typing.
@@ -444,6 +485,7 @@
         start([workflow]),
       );
     } else {
+      wafPanel(content);
       dashboard(content);
       const cards = document.createElement("div");
       cards.className = "hub-cards";
@@ -1321,9 +1363,9 @@
     currentJobs = [];
     render();
     if (location.hash === "#hub")
-      loadOverview().catch((error) => {
+      (loadWaf(), loadOverview().catch((error) => {
         status.textContent = error.message;
-      });
+      }));
     load().catch((error) => {
       status.textContent = error.message;
     });
