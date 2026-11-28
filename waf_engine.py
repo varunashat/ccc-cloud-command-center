@@ -345,6 +345,22 @@ def _env_of(r):
 
 
 # ----------------------------------------------------------------------------- analysis
+def _register(inv, cost, metrics, findings, util):
+    try:
+        import waf_deep
+        return waf_deep.register(inv, cost, metrics, findings, util)
+    except Exception:
+        return []
+
+
+def _entries(inv):
+    try:
+        import waf_deep
+        return waf_deep.entry_points(inv)
+    except Exception:
+        return []
+
+
 def _topology(inv):
     try:
         import waf_topology
@@ -798,6 +814,11 @@ def analyze(ev, modules=None):
             R.add('Operational Excellence', 'Landing zone', 'High' if L['check'].startswith(('Management', 'Hub', 'Azure Policy')) else 'Medium', 'Landing zone gap: ' + L['check'],
                   [{'name': L['check'], 'type': 'landing zone', 'rg': '', 'sub': '', 'location': '', 'detail': L['evidence'], 'saving': 0, 'id': ''}], L['fix'], False, '', None, source='Landing zone check')
 
+    try:
+        import waf_deep
+        waf_deep.checks(R, inv, _item, _env_of, ev.get('rbac', []), OWNER, CONTRIB)
+    except Exception as exc:  # a failing deep check must not lose the whole assessment
+        ev.setdefault('warnings', []).append(f'Deep checks skipped: {exc}')
     # ---------- modules, de-duplicated savings, scores
     for f in R.findings:
         f['module'] = module_of(f)
@@ -860,5 +881,5 @@ def analyze(ev, modules=None):
                         'estimated_saving_30d': sav, 'gross_saving_30d': gross, 'findings': len(R.findings), 'high': sum(1 for f in R.findings if f['severity'] == 'High'),
                         'metrics_read': len(metrics), 'metrics_planned': ev.get('metrics_planned', 0), 'tag_coverage': tag_cov,
                         'types': sorted(((k, len(v)) for k, v in by_type.items() if '/' in k and k.count('/') == 1), key=lambda kv: -kv[1])[:20]},
-            'topology': _topology(inv),
+            'topology': _topology(inv), 'register': _register(inv, cost, metrics, R.findings, util), 'entry_points': _entries(inv),
             'warnings': ev.get('warnings', [])}

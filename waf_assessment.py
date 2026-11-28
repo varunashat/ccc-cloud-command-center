@@ -142,6 +142,16 @@ def export_xlsx(rec, path):
         wt.append([]); wt.append(['Hub-and-spoke check', 'Result', 'Detail'])
         for c in tp['checks']:
             wt.append([c['check'], 'Yes' if c['ok'] else 'No', c['detail']])
+    if res.get('register'):
+        wr = wb.create_sheet('Service register')
+        wr.append(['Service', 'Type', 'Resource group', 'Subscription', 'Region', 'SKU / size', f"Cost 30d ({s['currency']})", 'Usage (30 days)', 'Verdict', 'Why / suggestion', 'Security flags', 'Findings']); hdr(wr)
+        for x in res['register']:
+            wr.append([x['name'], x['type'], x['rg'], x['sub'], x['location'], x['sku'], x['cost_30d'], x['usage'], x['verdict'], x['why'], x['security_flags'], x['flags']])
+    if res.get('entry_points'):
+        we = wb.create_sheet('Exposure map')
+        we.append(['Kind', 'Name', 'Detail', 'Resource group', 'Risk']); hdr(we)
+        for x in res['entry_points']:
+            we.append([x['kind'], x['name'], x['detail'], x.get('rg') or '', x['risk']])
     ws.append(['Pillar', 'Score /100', 'Rating', 'Findings', 'High severity'])
     for p, v in res['scores'].items():
         ws.append([p, v['score'], v['rating'], v['findings'], v['high']])
@@ -269,6 +279,36 @@ def build_pdf(rec):
     t = Table(rows, colWidths=[fw * w for w in (.03, .13, .25, .06, .07, .09, .37)], repeatRows=1)
     t.setStyle(TS())
     S.append(t)
+    S.append(PageBreak())
+    ep = res.get('entry_points') or []
+    S.append(Paragraph('Exposure review: every way in from outside', H1))
+    S.append(Paragraph(E('Lists public IPs and the service each one fronts, PaaS endpoints reachable from the Internet, and the risky settings found by the deep checks (open NSG rules, password or key access, unknown VM extensions, privileged service principals). Hidden persistence cannot be ruled out from configuration alone: Entra ID sign-in logs, guest users and MFA need the Entra and log evidence listed under data still needed.'), NOTE))
+    rows = [['Kind', 'Name', 'Detail', 'Resource group', 'Risk']] + [[p(x['kind']), p(x['name']), p(x['detail']), p(x.get('rg') or ''), p(x['risk'])] for x in ep[:60]]
+    if len(rows) == 1:
+        rows.append([p('None'), p('No Internet entry points found in the inventory'), p(''), p(''), p('')])
+    t = Table(rows, colWidths=[fw * w for w in (.14, .22, .38, .16, .10)], repeatRows=1)
+    t.setStyle(TS())
+    S.append(t)
+    sec = [f for f in res['findings'] if f['module'] in ('security', 'waf') and f['area'] in ('Hidden access', 'Network', 'Identity', 'Data protection')][:25]
+    if sec:
+        S.append(Paragraph('Security configuration findings behind these entry points', H2))
+        rows = [['Sev.', 'Finding', 'Affected', 'Examples', 'Fix']] + [[p(f['severity']), p(f['title']), p(str(f['count'])), p('; '.join(i['name'] for i in f['items'][:4])), p(f['recommendation'])] for f in sec]
+        t = Table(rows, colWidths=[fw * w for w in (.06, .27, .07, .22, .38)], repeatRows=1)
+        t.setStyle(TS())
+        S.append(t)
+    reg = res.get('register') or []
+    if reg:
+        S += [PageBreak(), Paragraph('Service register: SKU, cost and verdict for every service', H1),
+              Paragraph(E(f'{len(reg)} services. Cost is the actual 30-day charge. Verdict: Right-sized = usage within healthy range; Downsize or remove = low use, idle, orphaned or premium SKU in non-production; Upsize = under pressure; Not measured = no usage metric for this type, judge from SKU and cost. Largest cost first.'), NOTE)]
+        rows = [['Service', 'Type', 'Resource group', 'Region', 'SKU / size', f'{cur} 30d', 'Usage (30 days)', 'Verdict', 'Why / suggestion']]
+        for x in reg[:400]:
+            rows.append([p(x['name']), p(x['type']), p(x['rg']), p(x['location']), p(x['sku']), p(f"{x['cost_30d']:,.0f}"), p(x['usage']), p(x['verdict']), p(x['why'])])
+        t = Table(rows, colWidths=[fw * w for w in (.14, .09, .1, .06, .12, .05, .14, .09, .21)], repeatRows=1)
+        t.setStyle(TS())
+        S.append(t)
+        if len(reg) > 400:
+            S.append(Paragraph(E(f'Showing the 400 highest-cost services of {len(reg)}. The Excel file lists all of them.'), NOTE))
+    S.append(PageBreak())
     S.append(Paragraph('Modules assessed', H2))
     rows = [['Module', 'Findings', 'High', f'Est. saving {cur}/month']] + [[p(m['name']), p(str(m['findings'])), p(str(m['high'])), p(f"{m['saving']:,.0f}" if m['saving'] else '')] for m in res.get('modules', {}).values() if m['selected']]
     t = Table(rows, colWidths=[fw * .45, fw * .1, fw * .1, fw * .2])
