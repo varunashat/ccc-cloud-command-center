@@ -345,6 +345,14 @@ def _env_of(r):
 
 
 # ----------------------------------------------------------------------------- analysis
+def _topology(inv):
+    try:
+        import waf_topology
+        return waf_topology._clean(waf_topology.model(inv))
+    except Exception:
+        return None
+
+
 def analyze(ev, modules=None):
     inv = ev['inventory']
     cost = ev.get('cost', {})
@@ -852,4 +860,5 @@ def analyze(ev, modules=None):
                         'estimated_saving_30d': sav, 'gross_saving_30d': gross, 'findings': len(R.findings), 'high': sum(1 for f in R.findings if f['severity'] == 'High'),
                         'metrics_read': len(metrics), 'metrics_planned': ev.get('metrics_planned', 0), 'tag_coverage': tag_cov,
                         'types': sorted(((k, len(v)) for k, v in by_type.items() if '/' in k and k.count('/') == 1), key=lambda kv: -kv[1])[:20]},
+            'topology': _topology(inv),
             'warnings': ev.get('warnings', [])}

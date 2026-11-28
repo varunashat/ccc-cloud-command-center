@@ -130,6 +130,18 @@ def export_xlsx(rec, path):
     ws.append(['Customer', rec.get('customer', '')]); ws.append(['Directory', rec['tenant']]); ws.append(['Assessed (UTC)', rec['time']])
     ws.append(['Resources', s['resources']]); ws.append(['Spend last 30 days', f"{s['currency']} {s['cost_30d']:,.2f}"])
     ws.append(['Estimated monthly saving', f"{s['currency']} {s['estimated_saving_30d']:,.2f}"]); ws.append([])
+    tp = res.get('topology')
+    if tp:
+        wt = wb.create_sheet('Network topology')
+        wt.append(['Virtual network', 'Role', 'Address space', 'Region', 'Subscription', 'Subnets', 'Subnets with NSG', 'Peered to hub', 'Workloads inside']); hdr(wt)
+        import waf_topology
+        for role, vs in (('Hub', [tp['hub']] if tp['hub'] else []), ('Spoke', tp['spokes']), ('Not peered', tp['isolated'])):
+            for v in vs:
+                wt.append([v['name'], role, ', '.join(v['space']), v['location'], v['sub'], len(v['subnets']), sum(1 for s in v['subnets'] if s['nsg']), v.get('hub_state') or '',
+                           ', '.join(f"{c} {l}" for t, l in waf_topology.KEY for c in [v['res'].get(t, 0)] if c)])
+        wt.append([]); wt.append(['Hub-and-spoke check', 'Result', 'Detail'])
+        for c in tp['checks']:
+            wt.append([c['check'], 'Yes' if c['ok'] else 'No', c['detail']])
     ws.append(['Pillar', 'Score /100', 'Rating', 'Findings', 'High severity'])
     for p, v in res['scores'].items():
         ws.append([p, v['score'], v['rating'], v['findings'], v['high']])
@@ -228,6 +240,28 @@ def build_pdf(rec):
     S += [t, Paragraph('Executive summary', H2), Paragraph(E(res.get('executive_summary', '')), P),
           Paragraph('Scores start at 100 and lose points per finding by severity and by the share of resources affected. They are a guide to prioritise work, not a Microsoft rating.', NOTE), PageBreak()]
     # top actions, modules, verified and gaps
+    tp = res.get('topology')
+    if tp:
+        import waf_topology
+        S.append(Paragraph('Client landscape: network architecture (hub and spoke)', H1))
+        S.append(Paragraph(E({'hub-and-spoke': 'A hub-and-spoke design is in place.', 'partial': 'A hub-and-spoke design is partly in place; gaps are marked in red.', 'hub-only': 'A hub network was found but no spoke is peered to it.',
+                              'none': 'No hub-and-spoke design was found.'}[tp['state']] + f" {tp['vnets']} virtual network(s) across {len(tp['subs'])} subscription(s). Green is connected and compliant, red is missing or broken. Built from the read-only inventory; it shows configured networks and peerings, not observed traffic."), NOTE))
+        S.append(waf_topology.draw_pdf(waf_topology.shapes(tp), min(fw * 0.99, 212 * mm)))
+        S.append(PageBreak())
+        vrows = [['Virtual network', 'Role', 'Address space', 'Region', 'Subnets (NSG)', 'Peered to hub', 'Workloads inside']]
+        for role, vs in (('Hub', [tp['hub']] if tp['hub'] else []), ('Spoke', tp['spokes']), ('Not peered', tp['isolated'])):
+            for v in vs:
+                vrows.append([p(v['name']), p(role), p(', '.join(v['space'])), p(v['location']), p(f"{len(v['subnets'])} ({sum(1 for s in v['subnets'] if s['nsg'])})"), p(v.get('hub_state') or ('n/a' if role == 'Hub' else 'No')),
+                              p(', '.join(f"{c} {l}" for t, l in waf_topology.KEY for c in [v['res'].get(t, 0)] if c) or 'none')])
+        t = Table(vrows, colWidths=[fw * w for w in (.2, .08, .17, .09, .1, .1, .26)], repeatRows=1)
+        t.setStyle(TS())
+        S += [Paragraph('Virtual networks in the landscape', H2), t, Paragraph('Hub-and-spoke readiness', H2)]
+        t = Table([['Check', 'Result', 'Detail']] + [[p(c['check']), p('Yes' if c['ok'] else 'No'), p(c['detail'])] for c in tp['checks']], colWidths=[fw * .5, fw * .08, fw * .42], repeatRows=1)
+        t.setStyle(TS())
+        S.append(t)
+        if tp['state'] != 'hub-and-spoke':
+            S += [PageBreak(), Paragraph('Recommended target: hub-and-spoke landing zone', H1), waf_topology.draw_pdf(waf_topology.target_shapes(), min(fw * 0.99, 212 * mm))]
+        S.append(PageBreak())
     S.append(Paragraph('Highest-value actions', H1))
     rows = [['#', 'Module', 'Action', 'Sev.', 'Affected', f'Est. {cur}/month', 'What to do']]
     for i, a in enumerate(res.get('top_actions', []), 1):
@@ -325,7 +359,7 @@ def install(handler_cls):
     if getattr(handler_cls, '_waf_installed', False):
         return
     real_get, real_post = handler_cls.do_GET, handler_cls.do_POST
-    G = ('/waf-assessment', '/ai/waf/tenants', '/ai/waf/subs', '/ai/waf/state', '/ai/waf/result', '/ai/waf/history', '/ai/waf/pdf', '/ai/waf/xlsx')
+    G = ('/waf-assessment', '/ai/waf/tenants', '/ai/waf/subs', '/ai/waf/state', '/ai/waf/result', '/ai/waf/history', '/ai/waf/pdf', '/ai/waf/xlsx', '/ai/waf/topology')
 
     def do_GET(self):
         path, _, qs = self.path.partition('?')
@@ -365,6 +399,13 @@ def install(handler_cls):
                 return self.send(404, {'error': 'Unknown assessment.'})
             if path == '/ai/waf/result':
                 return self.send(200, rec)
+            if path == '/ai/waf/topology':
+                import waf_topology
+                tp = (rec['result'] or {}).get('topology')
+                if not tp:
+                    return self.send(404, {'error': 'No network topology in this assessment.'})
+                svg = waf_topology.svg(waf_topology.target_shapes() if a('target') else waf_topology.shapes(tp))
+                return self.send_raw(200, svg.encode(), 'image/svg+xml', 'no-store')
             if path == '/ai/waf/pdf':
                 data, ctype, name = build_pdf(rec), 'application/pdf', f'WAF_assessment_{rid}.pdf'
             else:
