@@ -78,7 +78,7 @@ def overview(owner):
     customers = {}
     for run in runs:
         c = customers.setdefault(run['tenant'], {'customer': run['customer'], 'tenant': run['tenant'], 'runs': 0, 'latest': run['created'],
-                                                 'latest_status': run['status'], 'done': {}})
+                                                 'latest_status': run['status'], 'latest_id': run['id'], 'done': {}})
         c['runs'] += 1
         for key, section in run['sections'].items():
             c['done'].setdefault(key, section['rows'])
@@ -86,6 +86,14 @@ def overview(owner):
             'totals': {'customers': len(customers), 'runs': len(runs),
                        'completed': sum(1 for r in runs if r['status'].startswith('Completed')),
                        'open': sum(1 for r in runs if r['status'] in ('Queued', 'In progress', 'Needs sign-in', 'Paused'))}}
+
+
+def saved_job(owner, job_id):
+    """One of the operator's own saved runs, read from their own folder only (no Azure call), for the dashboard download."""
+    path = folder(owner) / uuid.UUID(str(job_id)).hex
+    if not (path / 'request.json').exists():
+        raise ValueError('Saved run not found.')
+    return result(path)
 
 
 def dispatch(owner, body, call):

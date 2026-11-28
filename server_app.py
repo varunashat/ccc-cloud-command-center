@@ -406,6 +406,10 @@ class Handler(app.Handler):
                     who = current_user()
                     if payload.get('action') == 'overview':
                         return self.send(200, hub_jobs.overview(who))
+                    if payload.get('action') == 'savedreport':
+                        job = hub_jobs.saved_job(who, payload.get('id'))
+                        pdf = hub_report.build(job, None, ai=ai_assist.chat if payload.get('validate') is True and payload.get('consent') is True else None)
+                        return self.send(200, {'filename': 'assessment-report-' + job['id'][:8] + '.pdf', 'pdf_base64': base64.b64encode(pdf).decode('ascii')})
                     caller = hub_jobs.azure.make_caller(lambda tenant: user_token(who, tenant), retries=0, timeout=20)
                     if payload.get('action') == 'report':
                         job = hub_jobs.dispatch(who, {**payload, 'action': 'status'}, caller)

@@ -407,6 +407,24 @@
         Modernization: c.done.modernization ?? "-",
       }));
       table(panel, rows);
+      const dl = document.createElement("div");
+      dl.className = "hub-run";
+      dl.append(element("strong", "Download latest PDF report"));
+      overviewData.customers.forEach((c) =>
+        control(dl, c.customer, async () => {
+          status.textContent = "Building report for " + c.customer + "...";
+          const out = await api({ action: "savedreport", id: c.latest_id });
+          const bytes = Uint8Array.from(atob(out.pdf_base64), (ch) => ch.charCodeAt(0));
+          const a = document.createElement("a");
+          const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+          a.href = url;
+          a.download = out.filename;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          status.textContent = "Report downloaded.";
+        }),
+      );
+      panel.append(dl);
       panel.append(element("small", "Assessment columns show records collected in the customer's latest saved result. - means not run yet."));
     }
     parent.append(panel);
