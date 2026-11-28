@@ -28,11 +28,11 @@ MODULES = {
     'perfops': 'Performance & Operations',
 }
 # which evidence each module needs (inventory is always read)
-MODULE_SOURCES = {'finops': {'cost', 'advisor', 'metrics', 'vmsizes'}, 'infra': {'policy', 'mgmt'}, 'security': {'defender', 'plans', 'advisor', 'rbac'}, 'waf': set(),
+MODULE_SOURCES = {'finops': {'cost', 'advisor', 'metrics', 'vmsizes'}, 'infra': {'policy', 'mgmt'}, 'security': {'defender', 'plans', 'advisor', 'rbac', 'entra'}, 'waf': set(),
                   'modern': {'metrics', 'vmsizes'}, 'backup': {'backup', 'advisor'}, 'perfops': {'metrics', 'vmsizes', 'advisor'}}
-SOURCE_LABEL = {'inventory': 'Resource Graph inventory', 'advisor': 'Azure Advisor', 'defender': 'Defender for Cloud assessments', 'plans': 'Defender plans', 'backup': 'Azure Backup coverage',
+SOURCE_LABEL = {'entra': 'Microsoft Entra ID (Microsoft Graph)', 'inventory': 'Resource Graph inventory', 'advisor': 'Azure Advisor', 'defender': 'Defender for Cloud assessments', 'plans': 'Defender plans', 'backup': 'Azure Backup coverage',
                 'policy': 'Azure Policy assignments', 'rbac': 'Azure RBAC role assignments', 'mgmt': 'Management groups', 'cost': 'Cost Management (30 days)', 'vmsizes': 'VM size catalogue', 'metrics': 'Azure Monitor metrics (30 days)'}
-ROLE_NEEDED = {'inventory': 'Reader', 'advisor': 'Reader', 'defender': 'Security Reader', 'plans': 'Security Reader', 'backup': 'Reader', 'policy': 'Reader', 'rbac': 'Reader',
+ROLE_NEEDED = {'entra': 'Global Reader (or Security Reader + Reports Reader) in Microsoft Entra ID', 'inventory': 'Reader', 'advisor': 'Reader', 'defender': 'Security Reader', 'plans': 'Security Reader', 'backup': 'Reader', 'policy': 'Reader', 'rbac': 'Reader',
                'mgmt': 'Reader at tenant root / management group', 'cost': 'Cost Management Reader', 'vmsizes': 'Reader', 'metrics': 'Monitoring Reader (or Reader)'}
 
 
@@ -814,6 +814,12 @@ def analyze(ev, modules=None):
             R.add('Operational Excellence', 'Landing zone', 'High' if L['check'].startswith(('Management', 'Hub', 'Azure Policy')) else 'Medium', 'Landing zone gap: ' + L['check'],
                   [{'name': L['check'], 'type': 'landing zone', 'rg': '', 'sub': '', 'location': '', 'detail': L['evidence'], 'saving': 0, 'id': ''}], L['fix'], False, '', None, source='Landing zone check')
 
+    if (ev.get('entra') or {}).get('ok'):
+        try:
+            import waf_entra
+            waf_entra.findings(R, ev['entra'])
+        except Exception as exc:
+            ev.setdefault('warnings', []).append(f'Entra checks skipped: {exc}')
     try:
         import waf_deep
         waf_deep.checks(R, inv, _item, _env_of, ev.get('rbac', []), OWNER, CONTRIB)
@@ -861,7 +867,7 @@ def analyze(ev, modules=None):
                   'modern': ['Azure Migrate application discovery (runtimes, dependencies, inbound connections)', 'Application owners: code, support dates, licence terms'],
                   'backup': ['Agreed RPO and RTO per workload', 'Restore test and failover test evidence', 'Recovery point history (Backup reports)'],
                   'perfops': ['Application Insights latency and failure rates', 'Disk throughput and memory metrics from the Azure Monitor Agent', 'Alert ownership and on-call routing'],
-                  'security': ['Microsoft Entra ID (MFA, Conditional Access, guest users): needs Entra roles', 'Microsoft Sentinel / log coverage'],
+                  'security': ([] if status.get('entra') == 'ok' else ['Microsoft Entra ID (MFA, Conditional Access, guest users, admin roles): needs a Microsoft Entra role such as Global Reader']) + ['Sign-in and audit logs (Entra ID logs in Log Analytics) to look for misuse', 'Microsoft Sentinel / log coverage'],
                   'finops': ['Reservation and Savings Plan utilisation (Billing Reader on the billing scope)', 'Cost allocation by business unit (tag or billing data)'],
                   'infra': ['Application dependencies and workload objectives']}
     needs = []

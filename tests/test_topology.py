@@ -51,3 +51,22 @@ def test_deep_checks_and_register():
     assert any('unknown publishers' in t for t in titles)
     assert res['register'] and {'name', 'sku', 'cost_30d', 'verdict', 'why'} <= set(res['register'][0])
     assert any(x['kind'] == 'Container registry' or x['kind'] == 'registries' for x in res['entry_points'])
+
+
+def test_entra_findings():
+    import waf_entra as N, datetime as dt
+    R = E.Report()
+    ga = [{'userPrincipalName': f'a{i}@x.com', 'userType': 'Member'} for i in range(6)] + [{'userPrincipalName': 'g@ext.com', 'userType': 'Guest'}]
+    now = dt.datetime.now(dt.timezone.utc)
+    ent = {'ok': True, 'failed': {}, 'parts': {
+        'admins': {'Global Administrator': ga}, 'ca': [{'state': 'disabled', 'displayName': 'p'}], 'secdef': {'isEnabled': False}, 'guests': 4,
+        'mfa': [{'userPrincipalName': 'a0@x.com', 'isMfaRegistered': False, 'userType': 'member'}] + [{'userPrincipalName': f'u{i}@x.com', 'isMfaRegistered': i % 2 == 0, 'userType': 'member'} for i in range(10)],
+        'apps': [{'displayName': 'app1', 'passwordCredentials': [{'endDateTime': (now + dt.timedelta(days=5)).isoformat()}, {'endDateTime': (now - dt.timedelta(days=5)).isoformat()}]}],
+        'authz': {'allowInvitesFrom': 'everyone', 'defaultUserRolePermissions': {'allowedToCreateApps': True}, 'permissionGrantPolicyIdsAssignedToDefaultUserRole': ['ManagePermissionGrantsForSelf.microsoft-user-default-legacy']}}}
+    N.findings(R, ent)
+    titles = ' | '.join(f['title'] for f in R.findings)
+    for k in ('More than 5 Global', 'Guest (external) accounts holding admin', 'no MFA', 'No MFA enforcement', 'Legacy authentication', 'expiring in the next 30', 'Expired app secrets', 'Anyone, including guests', 'consent'):
+        assert k.lower() in titles.lower(), k
+    assert 'Global Reader' in N.access_request('me@x.com', 't', [{'role': N.ROLE_HINT, 'source': 'Entra'}])
+    res = E.analyze({**__import__('test_waf').EV, 'entra': ent})
+    assert any(f['area'] == 'Entra ID' for f in res['findings'])

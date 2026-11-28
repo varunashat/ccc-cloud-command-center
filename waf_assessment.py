@@ -84,6 +84,14 @@ def run(rid, user, tenant, subs, customer, modules=None):
         for m in modules:
             sources |= eng.MODULE_SOURCES[m]
         ev = eng.collect(call, tenant, subs, progress, sources=sources)
+        if 'entra' in sources:
+            progress('Reading Microsoft Entra ID (admins, MFA, Conditional Access, apps)…')
+            import waf_entra
+            ent = waf_entra.collect(user, tenant)
+            ev['entra'] = ent
+            ev['source_status']['entra'] = 'ok' if ent['ok'] else 'failed'
+            for k, why in ent['failed'].items():
+                ev['warnings'].append(f'Entra ID ({k}): {why}')
         progress('Analysing against the five pillars…')
         res = eng.analyze(ev, modules)
         try:
@@ -480,7 +488,11 @@ def install(handler_cls):
                 import boq_compliance
                 from discovery.azure_discovery import check_subscriptions, check_tenant
                 t, ss = check_tenant(str(p.get('tenant', ''))), check_subscriptions(subs)
-                return self.send(200, {'checks': eng.verify(boq_compliance._call(user, t), t, ss)})
+                checks = eng.verify(boq_compliance._call(user, t), t, ss)
+                import waf_entra
+                checks += waf_entra.verify(user, t)
+                bad = [c for c in checks if not c['ok']]
+                return self.send(200, {'checks': checks, 'user': user, 'request_text': waf_entra.access_request(user, t, bad) if bad else ''})
             return self.send(200, {'task': start(user, str(p.get('tenant', '')), subs, p.get('customer'), p.get('modules'))})
         except Exception as e:
             return self.send(400, {'error': str(e)[:300]})
