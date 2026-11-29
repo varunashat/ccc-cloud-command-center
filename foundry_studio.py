@@ -162,6 +162,13 @@ def _run_browser(run):
                             run['messages'].append(txt)
                         elif t == 'response.completed':
                             run['status'] = 'done'
+                        elif t in ('response.failed', 'response.incomplete', 'error'):
+                            r = getattr(ev, 'response', None)
+                            er = getattr(r, 'error', None) or getattr(ev, 'error', None) or getattr(ev, 'message', None)
+                            msg = getattr(er, 'message', None) or str(er or t)
+                            code = getattr(er, 'code', '') or ''
+                            run.update(status='failed', error=(str(code) + ': ' if code else '') + str(msg)[:500])
+                            break
             finally:
                 try:
                     pc.agents.delete_version(agent_name=name, agent_version='1')
