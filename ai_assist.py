@@ -507,6 +507,11 @@ def install(handler_cls):
         boq_compliance.install(handler_cls)
     except Exception:
         logging.warning('boq compliance not installed', exc_info=True)
+    try:                                                  # AI Foundry Studio: multimodal chat and browser automation
+        import foundry_studio
+        foundry_studio.install(handler_cls)
+    except Exception:
+        logging.warning('foundry_studio not installed', exc_info=True)
     try:                                                  # one enterprise look and shell for every page
         import ui_enterprise
         ui_enterprise.install(handler_cls)

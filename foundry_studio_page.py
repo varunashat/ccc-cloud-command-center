@@ -1,0 +1,76 @@
+PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AI Foundry Studio</title>
+<style>
+:root{--bg:#0a1120;--p:#0f1a2d;--p2:#142238;--line:#22314c;--t:#e8eef9;--m:#93a3bf;--a:#3b82f6}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--t);font:14px/1.5 "Segoe UI",Inter,system-ui,sans-serif}
+.wrap{max-width:1300px;margin:0 auto;padding:20px 28px 60px}
+.hero{background:var(--p);border:1px solid var(--line);border-left:3px solid var(--a);border-radius:10px;padding:16px 20px}.hero h1{margin:0;font-size:20px}.hero p{margin:6px 0 0;color:var(--m)}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}.chip{font-size:12px;border:1px solid var(--line);border-radius:999px;padding:4px 11px;background:var(--p);color:var(--m)}.chip.ok{color:#4ade80;border-color:#1f5f3a}.chip.no{color:#fbbf24;border-color:#6b4e10}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:16px}@media(max-width:1100px){.grid{grid-template-columns:1fr}}
+.card{background:var(--p);border:1px solid var(--line);border-radius:10px;padding:14px 16px}.card h2{margin:0 0 10px;font-size:15px}
+#log{height:52vh;min-height:320px;overflow:auto;display:flex;flex-direction:column;gap:12px;padding:4px 2px}
+.m{max-width:86%;padding:10px 13px;border-radius:12px;white-space:pre-wrap;word-wrap:break-word;line-height:1.5}.m.u{align-self:flex-end;background:#1d4ed8;color:#fff}.m.a{align-self:flex-start;background:var(--p2);border:1px solid var(--line)}.m.s{align-self:center;color:var(--m);font-size:12.5px}
+.m img{max-width:150px;max-height:110px;border-radius:8px;margin:6px 6px 0 0;display:inline-block}
+.bar{display:flex;gap:8px;align-items:flex-end;margin-top:12px}textarea{flex:1;min-height:52px;max-height:160px;resize:vertical;background:#0c1628;color:var(--t);border:1px solid #2a3b5b;border-radius:10px;padding:10px 12px;font:inherit}
+button,.btn{background:#3b82f6;color:#fff;border:1px solid #3b82f6;border-radius:9px;padding:9px 14px;font:600 13.5px inherit;cursor:pointer}button.s{background:transparent;border-color:#2f4268;color:var(--t)}button:disabled{opacity:.45;cursor:not-allowed}
+button.rec{background:#dc2626;border-color:#dc2626}
+.opts{display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin-top:10px;color:var(--m);font-size:13px}select,input[type=checkbox]{accent-color:#3b82f6}select{background:#0c1628;color:var(--t);border:1px solid #2a3b5b;border-radius:8px;padding:6px 8px}
+.att{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.att span{background:var(--p2);border:1px solid var(--line);border-radius:8px;padding:3px 8px;font-size:12px}.att b{cursor:pointer;margin-left:6px;color:#f87171}
+.steps{max-height:36vh;overflow:auto;font-size:12.5px}.steps div{padding:6px 0;border-bottom:1px solid #1a2a44}.steps code{color:#93c5fd}
+.note{color:var(--m);font-size:12.5px}.warn{color:#fbbf24;font-size:12.5px}a{color:#60a5fa}
+.mode{display:none}.mode.on{display:block}
+</style></head><body><div class="wrap">
+<div class="hero"><h1>AI Foundry Studio</h1><p>Chat with your Azure AI Foundry model using text, pictures, video and voice, and get the answer as text or spoken audio. Switch on Browser automation to hand a task to an Azure cloud browser that can search, compare prices, fill forms and work in portals.</p></div>
+<div class="chips" id="chips"></div>
+<div class="grid">
+<div class="card"><h2>Conversation</h2><div id="log"><div class="m s">Ask anything, attach a picture or a short video, or press the microphone and speak.</div></div>
+<div class="att" id="att"></div>
+<div class="bar"><textarea id="q" placeholder="Type a message, or describe a browser task..."></textarea>
+<div style="display:flex;flex-direction:column;gap:6px"><button id="send">Send</button><button class="s" id="mic" title="Speak">Mic</button></div></div>
+<div class="opts"><button class="s" id="addimg">Add image</button><button class="s" id="addvid">Add video</button>
+<label><input type="checkbox" id="speak"> Read answers aloud</label>
+<label>Mode <select id="mode"><option value="chat">Chat</option><option value="browser">Browser automation (Azure cloud browser)</option></select></label>
+<button class="s" id="clr">New conversation</button></div>
+<div class="mode" id="bmode"><div class="warn" style="margin-top:10px">The browser agent acts on real websites. It will not type passwords, codes or card numbers, and it stops to ask before buying, booking, sending or deleting. You sign in yourself through the live view link when it asks.</div>
+<label style="display:block;margin-top:6px"><input type="checkbox" id="auth"> I authorise the agent to browse and act for me on this task.</label></div>
+<input type="file" id="fimg" accept="image/*" multiple hidden><input type="file" id="fvid" accept="video/*" hidden></div>
+<div class="card"><h2>Browser run</h2><div id="brun" class="note">No browser task yet. Choose Browser automation mode and describe the task, for example: open the Azure pricing calculator and price a D4s v5 VM in UAE North.</div>
+<div class="steps" id="steps"></div><div id="live" style="margin-top:8px"></div><div style="margin-top:8px"><button class="s" id="stop" hidden>Stop task</button></div>
+<hr style="border:0;border-top:1px solid var(--line);margin:14px 0"><div class="note">Not connected yet? The step-by-step setup guide (with screenshots) is in the project documentation: Playwright workspace, Foundry connection, then two settings on this app.</div></div>
+</div></div>
+<script>
+(function(){var $=function(i){return document.getElementById(i)},cfg={},msgs=[],pend=[],busy=false,run=null,poll=null;
+function chip(t,ok){var s=document.createElement('span');s.className='chip '+(ok?'ok':'no');s.textContent=t;$('chips').appendChild(s)}
+fetch('/ai/studio/config').then(function(r){return r.json()}).then(function(c){cfg=c;$('chips').textContent='';chip('Model: '+(c.vision_deployment||'not set'),c.configured);chip('Images and video (frames)',c.configured);chip('Voice in: '+(c.transcribe?'Foundry speech':'browser microphone'),true);chip('Voice out: '+(c.tts?'Foundry speech':'browser voice'),true);chip('Browser automation: '+(c.browser?'connected':'not connected'),c.browser)}).catch(function(){});
+function add(cls,text,imgs){var d=document.createElement('div');d.className='m '+cls;d.textContent=text;(imgs||[]).forEach(function(u){var i=document.createElement('img');i.src=u;d.appendChild(i)});$('log').appendChild(d);$('log').scrollTop=1e9;return d}
+function post(p,b){return fetch(p,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}).then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j})})}
+function showAtt(){var a=$('att');a.textContent='';pend.forEach(function(x,i){var s=document.createElement('span');s.textContent=x.label;var b=document.createElement('b');b.textContent='x';b.onclick=function(){pend.splice(i,1);showAtt()};s.appendChild(b);a.appendChild(s)})}
+function shrink(file,max){return new Promise(function(res,rej){var u=URL.createObjectURL(file),i=new Image();i.onload=function(){var k=Math.min(1,max/Math.max(i.width,i.height)),c=document.createElement('canvas');c.width=Math.round(i.width*k);c.height=Math.round(i.height*k);c.getContext('2d').drawImage(i,0,0,c.width,c.height);URL.revokeObjectURL(u);res(c.toDataURL('image/jpeg',.82))};i.onerror=function(){rej(new Error('Cannot read image'))};i.src=u})}
+$('addimg').onclick=function(){$('fimg').click()};$('addvid').onclick=function(){$('fvid').click()};
+$('fimg').onchange=function(){Array.prototype.forEach.call(this.files,function(f){shrink(f,1568).then(function(d){pend.push({label:'Image: '+f.name.slice(0,24),images:[d]});showAtt()}).catch(function(e){add('s',e.message)})});this.value=''};
+$('fvid').onchange=function(){var f=this.files[0];this.value='';if(!f)return;var v=document.createElement('video');v.muted=true;v.preload='auto';v.src=URL.createObjectURL(f);add('s','Reading video frames...');
+ v.onloadedmetadata=function(){var n=Math.min(8,Math.max(2,Math.ceil(v.duration/4))),fr=[],i=0;function next(){if(i>=n){URL.revokeObjectURL(v.src);pend.push({label:'Video: '+f.name.slice(0,22)+' ('+fr.length+' frames)',images:fr,video:true});showAtt();add('s','Video added as '+fr.length+' frames. Sound is not analysed; speak or type what it says.');return}v.currentTime=Math.min(v.duration-.05,(i+.5)*v.duration/n)}
+ v.onseeked=function(){var k=Math.min(1,896/Math.max(v.videoWidth,v.videoHeight)),c=document.createElement('canvas');c.width=Math.round(v.videoWidth*k);c.height=Math.round(v.videoHeight*k);c.getContext('2d').drawImage(v,0,0,c.width,c.height);fr.push(c.toDataURL('image/jpeg',.78));i++;next()};next()};v.onerror=function(){add('s','Could not read that video in this browser.')}};
+function say(t){if(!$('speak').checked||!t)return;if(cfg.tts){post('/ai/studio/speak',{text:t}).then(function(r){new Audio('data:'+r.mime+';base64,'+r.audio).play()}).catch(function(){browserSay(t)})}else browserSay(t)}
+function browserSay(t){try{speechSynthesis.cancel();var u=new SpeechSynthesisUtterance(t.slice(0,1500));speechSynthesis.speak(u)}catch(e){}}
+var rec=null,chunks=[],sr=null;
+$('mic').onclick=function(){var b=$('mic');
+ if(rec||sr){if(rec)rec.stop();if(sr)sr.stop();return}
+ if(cfg.transcribe&&navigator.mediaDevices){navigator.mediaDevices.getUserMedia({audio:true}).then(function(s){rec=new MediaRecorder(s);chunks=[];rec.ondataavailable=function(e){chunks.push(e.data)};rec.onstop=function(){s.getTracks().forEach(function(t){t.stop()});var m=rec.mimeType;rec=null;b.className='s';b.textContent='Mic';var bl=new Blob(chunks,{type:m}),fr=new FileReader();fr.onload=function(){post('/ai/studio/transcribe',{audio:fr.result.split(',')[1],mime:m}).then(function(r){$('q').value=($('q').value+' '+r.text).trim()}).catch(function(e){add('s',e.message)})};fr.readAsDataURL(bl)};rec.start();b.className='rec';b.textContent='Stop'}).catch(function(){add('s','Microphone access was refused.')});return}
+ var SR=window.SpeechRecognition||window.webkitSpeechRecognition;if(!SR){add('s','This browser has no speech input. Use Chrome or Edge, or ask the admin to set up Foundry speech.');return}
+ sr=new SR();sr.lang='en-US';sr.interimResults=true;sr.continuous=true;var base=$('q').value;sr.onresult=function(e){var t='';for(var i=0;i<e.results.length;i++)t+=e.results[i][0].transcript;$('q').value=(base+' '+t).trim()};sr.onend=function(){sr=null;b.className='s';b.textContent='Mic'};sr.onerror=function(){};sr.start();b.className='rec';b.textContent='Stop'};
+$('mode').onchange=function(){$('bmode').className='mode'+(this.value==='browser'?' on':'')};
+$('clr').onclick=function(){msgs=[];pend=[];showAtt();$('log').textContent='';add('s','New conversation.')};
+function send(){if(busy)return;var q=$('q').value.trim();if(!q&&!pend.length)return;
+ if($('mode').value==='browser'){if(!q)return;startBrowser(q);return}
+ var imgs=[];pend.forEach(function(x){imgs=imgs.concat(x.images)});var m={role:'user',text:q,images:imgs};msgs.push(m);add('u',q||'(attachment)',imgs);$('q').value='';pend=[];showAtt();busy=true;$('send').disabled=true;var w=add('a','Thinking...');
+ post('/ai/studio/chat',{messages:msgs.map(function(x,i){return i<msgs.length-1?{role:x.role,text:x.text}:x})}).then(function(r){w.textContent=r.answer;msgs.push({role:'assistant',text:r.answer});say(r.answer)}).catch(function(e){w.textContent=e.message;msgs.pop()}).finally(function(){busy=false;$('send').disabled=false});}
+$('send').onclick=send;$('q').addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send()}});
+function startBrowser(task){if(!$('auth').checked){add('s','Tick the authorisation box first.');return}add('u',task);$('q').value='';
+ post('/ai/studio/browser/start',{task:task,authorised:true}).then(function(r){run=r.id;$('stop').hidden=false;$('steps').textContent='';$('brun').textContent='Running...';add('s','Browser task started. Progress shows on the right.');if(poll)clearInterval(poll);poll=setInterval(tick,2500);tick()}).catch(function(e){add('s',e.message)})}
+var seen=0;function tick(){if(!run)return;fetch('/ai/studio/browser/state?id='+run).then(function(r){return r.json()}).then(function(s){$('brun').textContent='Status: '+s.status+(s.error?' - '+s.error:'');var st=$('steps');st.textContent='';s.steps.forEach(function(x){var d=document.createElement('div');var c=document.createElement('code');c.textContent=x.action;d.appendChild(c);d.appendChild(document.createTextNode(' '+x.args));st.appendChild(d)});
+ if(s.live_view&&!$('live').textContent){var a=document.createElement('a');a.href=s.live_view;a.target='_blank';a.rel='noopener';a.textContent='Open live view (watch or sign in yourself)';$('live').appendChild(a)}
+ while(seen<s.messages.length){add('a',s.messages[seen]);say(s.messages[seen]);seen++}
+ if(s.status!=='running'){clearInterval(poll);$('stop').hidden=true;run=null;seen=0;$('live').textContent=''}})}
+$('stop').onclick=function(){if(run)post('/ai/studio/browser/stop',{id:run})};
+}());
+</script></body></html>"""

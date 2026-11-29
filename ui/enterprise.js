@@ -8,13 +8,13 @@ var NAV=[['Overview',[['Home','/#work-home','home']]],
 ['Assess & price',[['Client Inventory','/#work-assessment','inv'],['Pricing Calculator & BOQ','/#work-pricing','calc'],['Azure services & SKUs','/azure-catalog','cat']]],
 ['Assessments',[['Well-Architected assessment','/waf-assessment','waf'],['BOQ alignment check','/boq-compliance','boq'],['Assessment Hub','/#hub','hub'],['Environment & Deployment','/#hub-deployment','dep']]],
 ['Cost & partner',[['Partner Center Azure (EA / CSP)','/partner-azure','pa'],['Cost Growth (Seven Seas)','/cost-growth','cg']]],
-['AI & documents',[['AI Foundry','/#work-foundry','ai'],['DMS Search','/#work-dms','dms'],['Noventiq Proposal Studio','/#work-proposal','prop']]],
+['AI & documents',[['AI Foundry','/#work-foundry','ai'],['AI Foundry Studio','/foundry-studio','ai'],['DMS Search','/#work-dms','dms'],['Noventiq Proposal Studio','/#work-proposal','prop']]],
 ['Operations',[['Jobs & CIO Review','/#work-jobs','jobs'],['Connections & Settings','/#work-settings','set']]],
 ['Business',[['TAM Dashboard','/tam','tam']]]];
 var $=function(s,r){return(r||document).querySelector(s)},$$=function(s,r){return[].slice.call((r||document).querySelectorAll(s))};
 var LOGO='<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><path d="M4 15a5 5 0 0 1 4-7.9A6 6 0 0 1 19.5 9 4 4 0 0 1 19 17H7"/><path d="M9 13l2 2 4-4"/></svg>';
 var path=location.pathname.replace(/\/$/,'')||'/';
-function titleFor(){var m={'/waf-assessment':['Assessments','Well-Architected assessment'],'/boq-compliance':['Assessments','BOQ alignment check'],'/partner-azure':['Cost & partner','Partner Center Azure'],'/cost-growth':['Cost & partner','Cost Growth'],'/azure-catalog':['Assess & price','Azure services & SKUs'],'/tam':['Business','TAM Dashboard']};return m[path]||['','']}
+function titleFor(){var m={'/waf-assessment':['Assessments','Well-Architected assessment'],'/boq-compliance':['Assessments','BOQ alignment check'],'/partner-azure':['Cost & partner','Partner Center Azure'],'/cost-growth':['Cost & partner','Cost Growth'],'/azure-catalog':['Assess & price','Azure services & SKUs'],'/tam':['Business','TAM Dashboard'],'/foundry-studio':['AI & documents','AI Foundry Studio']};return m[path]||['','']}
 /* ---- dashboard: regroup the existing sidebar so every area is grouped and has an icon ---- */
 function regroup(){var nav=$('nav.workspace-nav');if(!nav)return false;var as=$$('a',nav);if(as.length<6)return false;
  var by={};as.forEach(function(a){by[a.textContent.trim()]=a});
