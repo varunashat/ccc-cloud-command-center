@@ -235,6 +235,9 @@ def browser_start(user, body):
     task = str(body.get('task') or '').strip()[:4000]
     if not task:
         raise ValueError('Describe the task.')
+    import foundry_models
+    if foundry_models.intent(task) is not None:
+        raise ValueError('Deploying a model does not need the browser. Use the Foundry models panel on this page: search the model (for example grok), pick the version and press Deploy.')
     if body.get('authorised') is not True:
         raise ValueError('Tick the box to authorise the agent to browse for you.')
     with RUN_LOCK:
@@ -301,6 +304,16 @@ def install(handler_cls):
                 return self.send(200, transcribe(body))
             if path == '/ai/studio/speak':
                 return self.send(200, speak(body))
+            if path.startswith('/ai/studio/models/'):
+                import foundry_models as fm
+                act = path.rsplit('/', 1)[1]
+                if act == 'search':
+                    return self.send(200, fm.catalog(user, body.get('query')))
+                if act == 'list':
+                    return self.send(200, fm.deployments(user))
+                if act == 'deploy':
+                    return self.send(200, fm.deploy(user, body))
+                return self.send(404, {'error': 'Unknown'})
             if path == '/ai/studio/browser/start':
                 return self.send(200, browser_start(user, body))
             if path == '/ai/studio/browser/stop':

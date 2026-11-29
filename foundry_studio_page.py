@@ -34,6 +34,9 @@ button.rec{background:#dc2626;border-color:#dc2626}
 <div class="mode" id="bmode"><div class="warn" style="margin-top:10px">The browser agent acts on real websites. It will not type passwords, codes or card numbers, and it stops to ask before buying, booking, sending or deleting. You sign in yourself through the live view link when it asks.</div>
 <label style="display:block;margin-top:6px"><input type="checkbox" id="auth"> I authorise the agent to browse and act for me on this task.</label></div>
 <input type="file" id="fimg" accept="image/*" multiple hidden><input type="file" id="fvid" accept="video/*" hidden></div>
+<div class="card"><h2>Foundry models</h2><div class="note">Search and deploy models (for example Grok) straight through Azure, with your own sign-in. No portal browsing needed.</div>
+<div style="display:flex;gap:6px;margin-top:8px"><input id="mq" value="grok" style="flex:1" placeholder="Model name, e.g. grok"><button class="s" id="msearch">Search</button><button class="s" id="mlist">My deployments</button></div>
+<div id="mout" class="note" style="margin-top:8px"></div></div>
 <div class="card"><h2>Browser run</h2><div id="brun" class="note">No browser task yet. Choose Browser automation mode and describe the task, for example: open the Azure pricing calculator and price a D4s v5 VM in UAE North.</div>
 <div class="steps" id="steps"></div><div style="margin-top:8px"><button class="s" id="cprun">Copy run details</button></div><div id="live" style="margin-top:8px"></div><div style="margin-top:8px"><button class="s" id="stop" hidden>Stop task</button></div>
 <hr style="border:0;border-top:1px solid var(--line);margin:14px 0"><div class="note">Not connected yet? The step-by-step setup guide (with screenshots) is in the project documentation: Playwright workspace, Foundry connection, then two settings on this app.</div></div>
@@ -85,6 +88,16 @@ function addFiles(files){Array.prototype.forEach.call(files,function(f){if(/^ima
 document.addEventListener('paste',function(e){var d=e.clipboardData;if(!d||!d.files||!d.files.length||d.getData('text'))return;e.preventDefault();addFiles(d.files)});
 Array.prototype.forEach.call(document.querySelectorAll('.card'),function(c){c.addEventListener('dragover',function(e){e.preventDefault()});c.addEventListener('drop',function(e){if(e.dataTransfer&&e.dataTransfer.files.length){e.preventDefault();addFiles(e.dataTransfer.files)}})});
 restore();
+
+function mrow(t){var d=document.createElement('div');d.style.cssText='padding:6px 0;border-bottom:1px solid var(--line)';d.appendChild(document.createTextNode(t));return d}
+function mshow(msg){$('mout').textContent=msg}
+function mdeploy(m,sku){var nm=prompt('Deployment name',String(m.name).replace(/[^A-Za-z0-9._-]/g,'-'));if(!nm)return;
+ if(!confirm('Deploy '+m.name+' '+m.version+' ('+sku.name+') as "'+nm+'"? This can incur Azure cost.'))return;mshow('Deploying '+nm+'...');
+ post('/ai/studio/models/deploy',{name:nm,model:m.name,format:m.format,version:m.version,sku:sku.name,capacity:sku.default||0,confirm:true}).then(function(r){mshow(r.name+': '+r.state+'. '+r.next)}).catch(function(e){mshow(e.message)})}
+$('msearch').onclick=function(){mshow('Searching...');post('/ai/studio/models/search',{query:$('mq').value}).then(function(r){var o=$('mout');o.textContent='';if(!r.models.length){mshow('No model matches on '+r.account+'. Try another word.');return}
+ o.appendChild(mrow(r.total+' model(s) on '+r.account));r.models.forEach(function(m){var d=mrow(m.format+' / '+m.name+' '+m.version+' ');m.skus.forEach(function(k){var b=document.createElement('button');b.className='s';b.textContent='Deploy '+k.name;b.style.marginLeft='6px';b.onclick=function(){mdeploy(m,k)};d.appendChild(b)});o.appendChild(d)})}).catch(function(e){mshow(e.message)})};
+$('mlist').onclick=function(){mshow('Loading...');post('/ai/studio/models/list',{}).then(function(r){var o=$('mout');o.textContent='';if(!r.deployments.length){mshow('No deployments yet on '+r.account);return}
+ r.deployments.forEach(function(x){o.appendChild(mrow(x.name+': '+x.format+' / '+x.model+' '+x.version+', '+x.sku+', '+x.state))})}).catch(function(e){mshow(e.message)})};
 $('stop').onclick=function(){if(run)post('/ai/studio/browser/stop',{id:run})};
 }());
 </script></body></html>"""
