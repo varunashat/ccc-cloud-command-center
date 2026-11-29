@@ -79,6 +79,27 @@ METRIC_CAP = {'microsoft.compute/virtualmachines': 250, 'microsoft.web/serverfar
               'microsoft.cache/redis': 40, 'microsoft.storage/storageaccounts': 150}
 
 
+# usage-over-time metrics read at 90 days (the Azure Monitor limit) so the report can say how long a resource has been idle
+ACTIVITY_PLAN = {
+    'microsoft.web/sites': [('Requests', 'req', 'Total')],
+    'microsoft.sql/servers/databases': [('connection_successful', 'conn', 'Total')],
+    'microsoft.storage/storageaccounts': [('Transactions', 'tx', 'Total')],
+    'microsoft.network/applicationgateways': [('TotalRequests', 'req', 'Total')],
+    'microsoft.network/azurefirewalls': [('Throughput', 'thr', 'Average')],
+    'microsoft.network/virtualnetworkgateways': [('TunnelEgressBytes', 'bytes', 'Total')],
+    'microsoft.network/loadbalancers': [('ByteCount', 'bytes', 'Total')],
+    'microsoft.cache/redis': [('connectedclients', 'conn', 'Maximum')],
+    'microsoft.keyvault/vaults': [('ServiceApiHit', 'hits', 'Total')],
+    'microsoft.documentdb/databaseaccounts': [('TotalRequests', 'req', 'Total')],
+    'microsoft.servicebus/namespaces': [('IncomingMessages', 'msg', 'Total')],
+    'microsoft.eventhub/namespaces': [('IncomingMessages', 'msg', 'Total')],
+    'microsoft.containerregistry/registries': [('TotalPullCount', 'pull', 'Total')],
+    'microsoft.apimanagement/service': [('TotalRequests', 'req', 'Total')],
+}
+ACTIVITY_CAP = 120
+STOP_OPS = ('microsoft.compute/virtualmachines/deallocate/action', 'microsoft.compute/virtualmachines/poweroff/action', 'microsoft.web/sites/stop/action')
+
+
 def g(d, path, default=None):
     """Safe nested get: g(vm, 'properties.hardwareProfile.vmSize')."""
     cur = d
@@ -126,6 +147,48 @@ def read_metrics(call, tenant, rid, rtype, now, days=30):
         if avgs:
             out[key] = {'avg': round(sum(avgs) / len(avgs), 2), 'max': round(max(maxs), 2) if maxs else None,
                         'p95': round(_p95(maxs), 2) if maxs else None, 'days': len(avgs)}
+    return out
+
+
+def read_activity(call, tenant, rid, rtype, now, days=90):
+    """{key: {sum, days, last_active, idle_days, all_zero}} from daily totals, so a report can say 'no requests for 74 days'."""
+    out = {}
+    span = az.iso_z(now - dt.timedelta(days=days)) + '/' + az.iso_z(now)
+    for name, key, agg in ACTIVITY_PLAN.get(rtype, []):
+        url = (f"{az.ARM}{rid}/providers/microsoft.insights/metrics?api-version=2018-01-01&metricnames={urllib.parse.quote(name)}"
+               f"&aggregation={agg}&interval=P1D&timespan={span}")
+        try:
+            series = ((call('GET', url, None, tenant).get('value') or [{}])[0].get('timeseries') or [{}])[0].get('data') or []
+        except az.DiscoveryError:
+            continue
+        pts = [(d.get('timeStamp'), d.get(agg.lower())) for d in series if d.get(agg.lower()) is not None]
+        if not pts:
+            continue
+        live = [t for t, v in pts if v]
+        last = max(live) if live else None
+        try:
+            idle = (now - dt.datetime.fromisoformat(last.replace('Z', '+00:00'))).days if last else len(pts)
+        except (ValueError, TypeError, AttributeError):
+            idle = None
+        out[key] = {'sum': round(sum(v for _, v in pts), 2), 'days': len(pts), 'last_active': last, 'idle_days': idle, 'all_zero': not live}
+    return out
+
+
+def read_stop_times(call, tenant, items, now):
+    """{resource id lower: ISO time of the latest stop or deallocate} from the Activity Log (90 days)."""
+    out = {}
+    start = az.iso_z(now - dt.timedelta(days=89))
+    for rid in items:
+        sub = rid.split('/')[2] if rid.count('/') > 2 else ''
+        flt = f"eventTimestamp ge '{start}' and eventTimestamp le '{az.iso_z(now)}' and resourceUri eq '{rid}'"
+        url = f"{az.ARM}/subscriptions/{sub}/providers/Microsoft.Insights/eventtypes/management/values?api-version=2015-04-01&$filter={urllib.parse.quote(flt)}&$select=eventTimestamp,operationName,status"
+        try:
+            vals = call('GET', url, None, tenant).get('value') or []
+        except az.DiscoveryError:
+            continue
+        hits = [e.get('eventTimestamp') for e in vals if low((e.get('operationName') or {}).get('value')) in STOP_OPS and low((e.get('status') or {}).get('value')) in ('succeeded', 'accepted')]
+        if hits:
+            out[low(rid)] = max(hits)
     return out
 
 
@@ -270,6 +333,29 @@ def collect(call, tenant, subs, progress=lambda m: None, budget_s=420, now=None,
             if res and res[1]:
                 ev['metrics'][res[0]] = res[1]
     ev['source_status']['metrics'] = ('skipped' if not want('metrics') else ('ok' if ev['metrics'] or not todo else 'failed'))
+    # 90-day activity (how long idle) and when stopped resources were stopped
+    ev['activity'], ev['stopped_since'] = {}, {}
+    if want('metrics'):
+        atodo = []
+        for rtype in ACTIVITY_PLAN:
+            atodo += [(rtype, r) for r in [r for r in ev['inventory'] if low(r.get('type')) == rtype and low(r.get('name')) != 'master' and r.get('id')][:ACTIVITY_CAP]]
+        progress(f'Reading 90-day activity for {len(atodo)} resources (idle detection)…')
+
+        def awork(item):
+            rtype, r = item
+            if time.time() > deadline + 240:
+                return None
+            return low(r['id']), read_activity(call, tenant, r['id'], rtype, now)
+        with cf.ThreadPoolExecutor(max_workers=6) as ex:
+            for res in ex.map(awork, atodo):
+                if res and res[1]:
+                    ev['activity'][res[0]] = res[1]
+        stop_ids = [r['id'] for r in ev['inventory'] if (low(r.get('type')) == 'microsoft.compute/virtualmachines'
+                    and low(g(r, 'properties.extended.instanceView.powerState.code', '')).replace('powerstate/', '') in ('deallocated', 'stopped'))
+                    or (low(r.get('type')) == 'microsoft.web/sites' and low(g(r, 'properties.state')) == 'stopped')][:60]
+        if stop_ids and time.time() < deadline + 300:
+            progress(f'Reading the Activity Log for {len(stop_ids)} stopped resources…')
+            ev['stopped_since'] = read_stop_times(call, tenant, stop_ids, now)
     if len(ev['metrics']) < len(todo) and want('metrics'):
         ev['warnings'].append(f'Usage metrics were read for {len(ev["metrics"])} of {len(todo)} resources (the rest had no data, no permission, or the time budget ended).')
     return ev
@@ -539,6 +625,10 @@ def analyze(ev, modules=None):
             R.findings[-1]['saving'] = round(sav / 12 if sav > 0 else 0, 2)
             R.findings[-1]['saving_is_estimate'] = True
             R.findings[-1]['basis'] = 'Advisor annual savings estimate divided by 12.'
+            affected = sum(cost.get(low(i['id']), 0) for i in its)
+            if affected > 0 and R.findings[-1]['saving'] > 0.65 * affected:
+                R.findings[-1]['saving'] = round(0.65 * affected, 2)
+                R.findings[-1]['basis'] += ' Capped at 65% of what the affected resources cost in the last 30 days, because Advisor prices at list rates and can exceed what is actually paid.'
 
     # ---------- Security
     open_mgmt = []
@@ -814,6 +904,49 @@ def analyze(ev, modules=None):
             R.add('Operational Excellence', 'Landing zone', 'High' if L['check'].startswith(('Management', 'Hub', 'Azure Policy')) else 'Medium', 'Landing zone gap: ' + L['check'],
                   [{'name': L['check'], 'type': 'landing zone', 'rg': '', 'sub': '', 'location': '', 'detail': L['evidence'], 'saving': 0, 'id': ''}], L['fix'], False, '', None, source='Landing zone check')
 
+    # ---------- deep dive: idle and unused resources, network flows
+    idle, net = None, None
+    try:
+        import waf_insights as wi
+        idle = wi.idle_analysis(inv, ev, now)
+        mk = lambda x: {'name': x['name'], 'type': x['type'], 'rg': x['rg'], 'sub': x['sub'], 'location': x['location'], 'detail': f"{x['state']}: {x['evidence']} Action: {x['action']}.", 'saving': x['saving_30d'], 'id': x['id'], 'idle_days': x['idle_days']}
+        rows = idle['rows']
+        deall = [mk(x) for x in rows if x['state'] == 'Deallocated' and (x['idle_days'] or 0) >= 30]
+        R.add('Cost Optimization', 'Idle resources', 'Medium', 'Deallocated VMs stopped for 30+ days: their disks and IPs still bill', deall,
+              'Snapshot the disks, then delete the VM and its disks. Deallocated for a month or more almost always means the VM is no longer needed.', True,
+              'Saving = last 30 days of cost of the disks attached to each VM. Stop dates come from the Activity Log (90 days).', len(vms))
+        nearidle = [mk(x) for x in rows if x['state'] == 'Running, near idle']
+        R.add('Cost Optimization', 'Idle resources', 'High' if sum(i['saving'] for i in nearidle) > 300 else 'Medium', 'Running VMs that were near idle for the whole last 30 days', nearidle,
+              'Confirm with the owner, then shut down or delete. If it must stay, schedule auto-shutdown or move to a much smaller or burstable size.', True,
+              'Saving estimated at 90% of the VM cost. CPU only; memory, disk and network were not checked.', len(vms))
+        quiet_states = ('App idle', 'App stopped', 'Plan hosts only idle or stopped apps', 'Database idle', 'Application Gateway idle', 'Firewall idle', 'VPN gateway idle', 'Redis idle', 'Key Vault idle',
+                        'Cosmos DB idle', 'Service Bus idle', 'Event Hubs idle', 'Container registry idle', 'API Management idle', 'Load balancer idle')
+        long_q = [mk(x) for x in rows if x['state'] in quiet_states and (x['idle_days'] or 0) >= 60]
+        mid_q = [mk(x) for x in rows if x['state'] in quiet_states and 30 <= (x['idle_days'] or 0) < 60]
+        R.add('Cost Optimization', 'Idle resources', 'Medium', 'Services with no activity for 60 days or more (delete candidates)', long_q,
+              'No requests, connections or traffic for two months. Confirm with the owner, take a backup or export where data exists, then delete.', True, 'Saving = actual cost of the last 30 days. Idle days come from 90-day Azure Monitor metrics.', None)
+        R.add('Cost Optimization', 'Idle resources', 'Low', 'Services with no activity for 30 to 59 days (shut down or confirm)', mid_q,
+              'Idle for a month. Ask the owner; stop or scale to the lowest tier now and delete if no one objects within 30 days.', True, 'Saving = actual cost of the last 30 days.', None)
+        empty = [mk(x) for x in rows if x['state'] in ('Empty SQL server', 'Empty elastic pool', 'Unused NAT gateway')]
+        R.add('Cost Optimization', 'Orphaned resources', 'Low', 'Empty or unused services (SQL servers, elastic pools, NAT gateways)', empty, 'Delete them.', False, '', None)
+    except Exception as exc:
+        ev.setdefault('warnings', []).append(f'Idle analysis skipped: {exc}')
+    try:
+        import waf_insights as wi
+        net = wi.network_flows(inv)
+        for iss in net.get('issues', []):
+            R.add('Security', 'Network flow', iss['sev'], iss['title'], [{'name': iss['item'][:160], 'type': 'network path', 'rg': '', 'sub': '', 'location': '', 'detail': iss['detail'], 'saving': 0, 'id': ''}],
+                  iss['fix'], False, '', None, source='Network flow analysis')
+    except Exception as exc:
+        ev.setdefault('warnings', []).append(f'Network flow analysis skipped: {exc}')
+    arch = None
+    try:
+        import waf_arch
+        arch = waf_arch.analyze(inv, ev, net if isinstance(net, dict) else {})
+        for pil, area, sev, title, items, fix in arch['findings']:
+            R.add(pil, area, sev, title, items, fix, False, '', None, source='Architecture analysis')
+    except Exception as exc:
+        ev.setdefault('warnings', []).append(f'Architecture analysis skipped: {exc}')
     if (ev.get('entra') or {}).get('ok'):
         try:
             import waf_entra
@@ -856,6 +989,9 @@ def analyze(ev, modules=None):
                     per_res[i['id'] or i['name']] = max(per_res.get(i['id'] or i['name'], 0), i['saving'])
     advisor_only = sum(f['saving'] for f in R.findings if f['pillar'] == 'Cost Optimization' and f.get('source') == 'Azure Advisor' and not any(i['saving'] for i in f['items']))
     sav = round(sum(per_res.values()) + advisor_only, 2)
+    sav_raw, sav_capped = sav, False
+    if (ev.get('cost_total') or 0) and sav > 0.85 * ev['cost_total']:
+        sav, sav_capped = round(0.85 * ev['cost_total'], 2), True
     gross = round(sum(f['saving'] for f in R.findings if f['pillar'] == 'Cost Optimization'), 2)
     # verified vs needs evidence
     status = ev.get('source_status', {})
@@ -879,13 +1015,19 @@ def analyze(ev, modules=None):
             needs.insert(0, {'module': 'Access', 'item': f"{v['source']} could not be read. Needs the role: {v['role']}."})
     top = sorted(R.findings, key=lambda f: (order.get(f['severity'], 3), -f['saving'], -f['count']))[:10]
     util.sort(key=lambda r: -(r.get('cost_30d') or 0))
-    return {'scores': scores, 'findings': R.findings, 'utilization': util[:400], 'landing_zone': landing, 'modernization': modern, 'waf_map': wafmap[:300],
+    out = {'scores': scores, 'findings': R.findings, 'utilization': util[:400], 'landing_zone': landing, 'modernization': modern, 'waf_map': wafmap[:300],
             'modules': mod_summary, 'verified': verified, 'needs_evidence': needs,
             'top_actions': [{'pillar': f['pillar'], 'module': MODULES[f['module']], 'title': f['title'], 'severity': f['severity'], 'count': f['count'], 'saving': f['saving'], 'recommendation': f['recommendation']} for f in top],
             'summary': {'resources': len(inv), 'subscriptions': subs_n, 'cost_30d': ev.get('cost_total', 0), 'currency': ev.get('currency', 'USD'),
                         'cost_by_service': sorted(((k, round(v, 2)) for k, v in ev.get('cost_by_service', {}).items()), key=lambda kv: -kv[1])[:15],
-                        'estimated_saving_30d': sav, 'gross_saving_30d': gross, 'findings': len(R.findings), 'high': sum(1 for f in R.findings if f['severity'] == 'High'),
+                        'estimated_saving_30d': sav, 'estimated_saving_uncapped': sav_raw, 'saving_capped': sav_capped, 'gross_saving_30d': gross, 'findings': len(R.findings), 'high': sum(1 for f in R.findings if f['severity'] == 'High'),
                         'metrics_read': len(metrics), 'metrics_planned': ev.get('metrics_planned', 0), 'tag_coverage': tag_cov,
                         'types': sorted(((k, len(v)) for k, v in by_type.items() if '/' in k and k.count('/') == 1), key=lambda kv: -kv[1])[:20]},
             'topology': _topology(inv), 'register': _register(inv, cost, metrics, R.findings, util), 'entry_points': _entries(inv),
-            'warnings': ev.get('warnings', [])}
+            'warnings': ev.get('warnings', []), 'idle': idle, 'network': net, 'architecture': arch}
+    try:
+        import waf_insights as wi
+        out['analytics'] = wi.analytics(out, ev)
+    except Exception as exc:
+        out['warnings'].append(f'Analytics skipped: {exc}')
+    return out

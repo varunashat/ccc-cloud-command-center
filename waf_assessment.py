@@ -213,6 +213,48 @@ def export_xlsx(rec, path):
         ws7.append([w['app'], w['kind'], w['host'], 'yes' if w['public'] else 'no', w['front'], w['rg']])
     for col, w in zip('ABCDEF', (30, 14, 50, 8, 40, 24)):
         ws7.column_dimensions[col].width = w
+    # deep-dive sheets
+    def sheet(title, header, rows, widths):
+        w_ = wb.create_sheet(title)
+        w_.append(header)
+        hdr(w_)
+        for r_ in rows:
+            w_.append(r_)
+        for i, wd in enumerate(widths):
+            w_.column_dimensions[chr(65 + i)].width = wd
+        for row in w_.iter_rows(min_row=2):
+            for c_ in row:
+                c_.alignment = Alignment(wrap_text=True, vertical='top')
+    idle = res.get('idle') or {}
+    if idle.get('rows'):
+        sheet('Idle and unused', ['Resource', 'Type', 'Resource group', 'Subscription', 'State', 'Idle days', 'Age bucket', 'Evidence', 'Cost 30d', 'Action', 'Saving / month', 'Confidence'],
+              [[x['name'], x['type'], x['rg'], x['sub'], x['state'], x['idle_days'], x['bucket'], x['evidence'], x['cost_30d'], x['action'], x['saving_30d'], x['confidence']] for x in idle['rows']],
+              [26, 16, 22, 12, 24, 10, 20, 60, 11, 34, 14, 12])
+    an = res.get('analytics') or {}
+    if an:
+        sheet('Savings analysis', ['Saving category', 'Estimated saving / month'], [[a_, b_] for a_, b_ in an.get('saving_by_category', [])] + [[], ['Spend by service', 'Cost 30d']] + [[a_, b_] for a_, b_ in an.get('spend_by_service', [])], [46, 24])
+    net = res.get('network') or {}
+    if net.get('has_data'):
+        sheet('Network flows', ['Client', 'Network / subnet', 'Data service', 'Path', 'Verdict', 'Risk', 'Likely pair', 'Hops', 'Explanation'],
+              [[f['client'], f"{f['vnet']} / {f['subnet']}", f['target'], f['path'], f['verdict'], f['risk'], 'yes' if f['likely'] else '', ' -> '.join(h['t'] for h in f['hops']), f['explain']] for f in net['flows']],
+              [40, 28, 30, 36, 34, 8, 10, 70, 90])
+        sheet('Internet egress', ['Virtual network', 'Subnet', 'Range', 'NSG', 'Route table', 'How Internet-bound traffic leaves', 'Inspected', 'Risk', 'Hosts', 'Service endpoints'],
+              [[e['vnet'], e['subnet'], e['prefix'], e['nsg'], e['route_table'], e['egress'], 'yes' if e['inspected'] else 'no', e['risk'], e['hosts'], e['service_endpoints']] for e in net['egress']],
+              [22, 18, 18, 18, 18, 70, 10, 8, 28, 22])
+        sheet('VNet to VNet', ['From \\ To'] + net.get('vnet_names', []), [[r_['vnet']] + [c_['text'] for c_ in r_['cells']] for r_ in net['vnet_matrix']], [24] + [26] * len(net.get('vnet_names', [])))
+        sheet('Route tables', ['Route table', 'Routes', 'Attached to subnets', 'BGP propagation off'], [[t['name'], '; '.join(t['routes']), ', '.join(t['subnets']), 'yes' if t['bgp_off'] else 'no'] for t in net['route_tables']], [26, 70, 50, 14])
+    A = res.get('architecture')
+    if A:
+        sheet('Endpoints by service', ['Service', 'Layer', 'Total', 'Public', 'Restricted', 'Private', 'Internal', 'Private endpoints', 'Public examples'],
+              [[e['type'], e['layer'], e['total'], e['Public'], e['Restricted'], e['Private'], e['Internal'], e['private_endpoints'], ', '.join(e['examples'])] for e in A['endpoints']], [28, 10, 8, 8, 10, 8, 8, 14, 50])
+        sheet('Internet-facing', ['Resource', 'Type', 'Subscription', 'Resource group', 'Region', 'Exposure', 'How', 'In front of it'],
+              [[x['name'], x['type'], x['sub'], x['rg'], x['region'], x['state'], x['how'], x['front']] for x in A['exposed']], [28, 22, 12, 22, 14, 11, 40, 30])
+        sheet('Guardrails and observability', ['Control', 'Coverage %', 'Detail', 'How to close the gap'], [[r_['check'], r_['pct'], r_['detail'], r_['fix']] for r_ in A['observability']], [44, 12, 44, 70])
+        fr = [[a['name'], 'Foundry / AI service', a['region'], a['risk'], k['name'], 'Pass' if k['ok'] else 'Fail', k['detail']] for a in A['foundry']['accounts'] for k in a['checks']]
+        fr += [[h['name'], 'Foundry hub / ML workspace', h['region'], h['risk'], k['name'], 'Pass' if k['ok'] else 'Fail', k['detail']] for h in A['foundry']['hubs'] for k in h['checks']]
+        if fr:
+            sheet('AI Foundry security', ['Resource', 'Kind', 'Region', 'Risk', 'Check', 'Result', 'Detail'], fr, [26, 24, 12, 8, 24, 8, 70])
+        sheet('Estate', ['Subscription', 'Resources'] + A['estate']['region_names'], [[m['sub'], m['total']] + m['cells'] for m in A['estate']['matrix']], [16, 10] + [12] * len(A['estate']['region_names']))
     wb.save(path)
 
 
@@ -241,6 +283,8 @@ def build_pdf(rec):
     fw = W[0] - 28 * mm
     TS = lambda extra=(): TableStyle([('BACKGROUND', (0, 0), (-1, 0), NAVY), ('TEXTCOLOR', (0, 0), (-1, 0), colors.white), ('FONTSIZE', (0, 0), (-1, -1), 7.2), ('GRID', (0, 0), (-1, -1), .25, colors.HexColor('#c9d3df')),
                                       ('VALIGN', (0, 0), (-1, -1), 'TOP'), ('ROWBACKGROUNDS', (0, 1), (-1, -1), [colors.white, colors.HexColor('#f7f9fc')])] + list(extra))
+    import waf_report_ext as ext
+    ctx = {'fw': fw, 'P': P, 'SM': SM, 'NOTE': NOTE, 'H1': H1, 'H2': H2, 'E': E, 'p': p, 'TS': TS}
     S = [Paragraph('Azure Well-Architected assessment', ParagraphStyle('t', parent=H1, fontSize=22)), Paragraph(E(rec.get('customer') or rec['tenant']), H2)]
     meta = [[p('Assessed (UTC)'), p(rec['time'].replace('T', ' ')), p('Directory'), p(rec['tenant'])],
             [p('Subscriptions'), p(', '.join(x[:8] for x in rec['subscriptions'])), p('Resources assessed'), p(f"{s['resources']} (usage metrics read for {s['metrics_read']})")],
@@ -257,6 +301,8 @@ def build_pdf(rec):
     t.setStyle(TS(extra))
     S += [t, Paragraph('Executive summary', H2), Paragraph(E(res.get('executive_summary', '')), P),
           Paragraph('Scores start at 100 and lose points per finding by severity and by the share of resources affected. They are a guide to prioritise work, not a Microsoft rating.', NOTE), PageBreak()]
+    ext.dashboard(S, res, ctx)
+    S.append(PageBreak())
     # top actions, modules, verified and gaps
     tp = res.get('topology')
     if tp:
@@ -280,6 +326,12 @@ def build_pdf(rec):
         if tp['state'] != 'hub-and-spoke':
             S += [PageBreak(), Paragraph('Recommended target: hub-and-spoke landing zone', H1), waf_topology.draw_pdf(waf_topology.target_shapes(), min(fw * 0.99, 212 * mm))]
         S.append(PageBreak())
+    ext.network_section(S, res, ctx)
+    try:
+        ext.architecture_section(S, res, ctx)
+    except Exception as exc:
+        S.append(Paragraph('Architecture section could not be drawn: ' + str(exc)[:120], ctx['NOTE']))
+    S.append(PageBreak())
     S.append(Paragraph('Highest-value actions', H1))
     rows = [['#', 'Module', 'Action', 'Sev.', 'Affected', f'Est. {cur}/month', 'What to do']]
     for i, a in enumerate(res.get('top_actions', []), 1):
@@ -328,6 +380,9 @@ def build_pdf(rec):
     t.setStyle(TS())
     S += [t, Spacer(1, 4)] + [Paragraph('• ' + E(n['item']) + ' <font color="#5b6b7f">(' + E(n['module']) + ')</font>', P) for n in res.get('needs_evidence', [])]
     S.append(PageBreak())
+    if res.get('idle') and res['idle'].get('rows'):
+        ext.idle_section(S, res, ctx)
+        S.append(PageBreak())
     # cost
     S.append(Paragraph('Cost and utilisation', H1))
     if s['cost_by_service']:
