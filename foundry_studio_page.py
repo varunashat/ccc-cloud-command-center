@@ -17,6 +17,7 @@ button.rec{background:#dc2626;border-color:#dc2626}
 .att{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.att span{background:var(--p2);border:1px solid var(--line);border-radius:8px;padding:3px 8px;font-size:12px}.att b{cursor:pointer;margin-left:6px;color:#f87171}
 .steps{max-height:36vh;overflow:auto;font-size:12.5px}.steps div{padding:6px 0;border-bottom:1px solid #1a2a44}.steps code{color:#93c5fd}
 .note{color:var(--m);font-size:12.5px}.warn{color:#fbbf24;font-size:12.5px}a{color:#60a5fa}
+.m,#brun,.steps{user-select:text;-webkit-user-select:text;cursor:text}#brun{white-space:pre-wrap;word-break:break-word}
 .mode{display:none}.mode.on{display:block}
 </style></head><body><div class="wrap">
 <div class="hero"><h1>AI Foundry Studio</h1><p>Chat with your Azure AI Foundry model using text, pictures, video and voice, and get the answer as text or spoken audio. Switch on Browser automation to hand a task to an Azure cloud browser that can search, compare prices, fill forms and work in portals.</p></div>
@@ -24,21 +25,26 @@ button.rec{background:#dc2626;border-color:#dc2626}
 <div class="grid">
 <div class="card"><h2>Conversation</h2><div id="log"><div class="m s">Ask anything, attach a picture or a short video, or press the microphone and speak.</div></div>
 <div class="att" id="att"></div>
-<div class="bar"><textarea id="q" placeholder="Type a message, or describe a browser task..."></textarea>
+<div class="bar"><textarea id="q" placeholder="Type a message, or describe a browser task. Ctrl+V pastes a screenshot or image straight in."></textarea>
 <div style="display:flex;flex-direction:column;gap:6px"><button id="send">Send</button><button class="s" id="mic" title="Speak">Mic</button></div></div>
 <div class="opts"><button class="s" id="addimg">Add image</button><button class="s" id="addvid">Add video</button>
 <label><input type="checkbox" id="speak"> Read answers aloud</label>
 <label>Mode <select id="mode"><option value="chat">Chat</option><option value="browser">Browser automation (Azure cloud browser)</option></select></label>
-<button class="s" id="clr">New conversation</button></div>
+<button class="s" id="clr">New conversation</button><button class="s" id="cpall">Copy conversation</button></div>
 <div class="mode" id="bmode"><div class="warn" style="margin-top:10px">The browser agent acts on real websites. It will not type passwords, codes or card numbers, and it stops to ask before buying, booking, sending or deleting. You sign in yourself through the live view link when it asks.</div>
 <label style="display:block;margin-top:6px"><input type="checkbox" id="auth"> I authorise the agent to browse and act for me on this task.</label></div>
 <input type="file" id="fimg" accept="image/*" multiple hidden><input type="file" id="fvid" accept="video/*" hidden></div>
 <div class="card"><h2>Browser run</h2><div id="brun" class="note">No browser task yet. Choose Browser automation mode and describe the task, for example: open the Azure pricing calculator and price a D4s v5 VM in UAE North.</div>
-<div class="steps" id="steps"></div><div id="live" style="margin-top:8px"></div><div style="margin-top:8px"><button class="s" id="stop" hidden>Stop task</button></div>
+<div class="steps" id="steps"></div><div style="margin-top:8px"><button class="s" id="cprun">Copy run details</button></div><div id="live" style="margin-top:8px"></div><div style="margin-top:8px"><button class="s" id="stop" hidden>Stop task</button></div>
 <hr style="border:0;border-top:1px solid var(--line);margin:14px 0"><div class="note">Not connected yet? The step-by-step setup guide (with screenshots) is in the project documentation: Playwright workspace, Foundry connection, then two settings on this app.</div></div>
 </div></div>
 <script>
 (function(){var $=function(i){return document.getElementById(i)},cfg={},msgs=[],pend=[],busy=false,run=null,poll=null;
+var KEY='ccc_studio_v1',lastRun=null;
+function save(){try{localStorage.setItem(KEY,JSON.stringify(msgs.slice(-60).map(function(m){return{role:m.role,text:String(m.text||'').slice(0,6000)}})))}catch(e){}}
+function restore(){try{var a=JSON.parse(localStorage.getItem(KEY)||'[]');if(a.length){msgs=a;$('log').textContent='';add('s','Session restored: '+a.length+' earlier messages are remembered, including browser runs and errors. Press New conversation to start clean.');a.forEach(function(m){add(m.role==='assistant'?'a':'u',m.text)})}}catch(e){}}
+function copyText(t,btn){var done=function(){var o=btn.textContent;btn.textContent='Copied';setTimeout(function(){btn.textContent=o},1500)};function fb(){var a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();try{document.execCommand('copy');done()}catch(e){}a.remove()}if(navigator.clipboard&&window.isSecureContext)navigator.clipboard.writeText(t).then(done,fb);else fb()}
+function noteOf(s){var st=(s.steps||[]).slice(-25).map(function(x){return x.action+' '+String(x.args).slice(0,120)}).join('; ');return '[Browser run '+s.status+'. Task: '+String(s.task||'').slice(0,300)+'. Steps so far: '+(st||'none')+'.'+(s.error?' Error: '+s.error:'')+']'}
 function chip(t,ok){var s=document.createElement('span');s.className='chip '+(ok?'ok':'no');s.textContent=t;$('chips').appendChild(s)}
 fetch('/ai/studio/config').then(function(r){return r.json()}).then(function(c){cfg=c;$('chips').textContent='';chip('Model: '+(c.vision_deployment||'not set'),c.configured);chip('Images and video (frames)',c.configured);chip('Voice in: '+(c.transcribe?'Foundry speech':'browser microphone'),true);chip('Voice out: '+(c.tts?'Foundry speech':'browser voice'),true);chip('Browser automation: '+(c.browser?'connected':'not connected'),c.browser)}).catch(function(){});
 function add(cls,text,imgs){var d=document.createElement('div');d.className='m '+cls;d.textContent=text;(imgs||[]).forEach(function(u){var i=document.createElement('img');i.src=u;d.appendChild(i)});$('log').appendChild(d);$('log').scrollTop=1e9;return d}
@@ -59,18 +65,26 @@ $('mic').onclick=function(){var b=$('mic');
  var SR=window.SpeechRecognition||window.webkitSpeechRecognition;if(!SR){add('s','This browser has no speech input. Use Chrome or Edge, or ask the admin to set up Foundry speech.');return}
  sr=new SR();sr.lang='en-US';sr.interimResults=true;sr.continuous=true;var base=$('q').value;sr.onresult=function(e){var t='';for(var i=0;i<e.results.length;i++)t+=e.results[i][0].transcript;$('q').value=(base+' '+t).trim()};sr.onend=function(){sr=null;b.className='s';b.textContent='Mic'};sr.onerror=function(){};sr.start();b.className='rec';b.textContent='Stop'};
 $('mode').onchange=function(){$('bmode').className='mode'+(this.value==='browser'?' on':'')};
-$('clr').onclick=function(){msgs=[];pend=[];showAtt();$('log').textContent='';add('s','New conversation.')};
+$('clr').onclick=function(){msgs=[];pend=[];showAtt();save();$('log').textContent='';add('s','New conversation.')};
+$('cpall').onclick=function(){copyText(msgs.map(function(m){return(m.role==='assistant'?'Assistant: ':'Person: ')+m.text}).join('\n\n'),this)};
+$('cprun').onclick=function(){copyText($('brun').textContent+'\n'+Array.prototype.map.call($('steps').children,function(d){return d.textContent}).join('\n'),this)};
 function send(){if(busy)return;var q=$('q').value.trim();if(!q&&!pend.length)return;
  if($('mode').value==='browser'){if(!q)return;startBrowser(q);return}
- var imgs=[];pend.forEach(function(x){imgs=imgs.concat(x.images)});var m={role:'user',text:q,images:imgs};msgs.push(m);add('u',q||'(attachment)',imgs);$('q').value='';pend=[];showAtt();busy=true;$('send').disabled=true;var w=add('a','Thinking...');
- post('/ai/studio/chat',{messages:msgs.map(function(x,i){return i<msgs.length-1?{role:x.role,text:x.text}:x})}).then(function(r){w.textContent=r.answer;msgs.push({role:'assistant',text:r.answer});say(r.answer)}).catch(function(e){w.textContent=e.message;msgs.pop()}).finally(function(){busy=false;$('send').disabled=false});}
+ var imgs=[];pend.forEach(function(x){imgs=imgs.concat(x.images)});var m={role:'user',text:q,images:imgs};msgs.push(m);save();add('u',q||'(attachment)',imgs);$('q').value='';pend=[];showAtt();busy=true;$('send').disabled=true;var w=add('a','Thinking...');
+ post('/ai/studio/chat',{messages:msgs.map(function(x,i){return i<msgs.length-1?{role:x.role,text:x.text}:x})}).then(function(r){w.textContent=r.answer;msgs.push({role:'assistant',text:r.answer});save();say(r.answer)}).catch(function(e){w.textContent=e.message;msgs.pop();save()}).finally(function(){busy=false;$('send').disabled=false});}
 $('send').onclick=send;$('q').addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();send()}});
-function startBrowser(task){if(!$('auth').checked){add('s','Tick the authorisation box first.');return}add('u',task);$('q').value='';
- post('/ai/studio/browser/start',{task:task,authorised:true}).then(function(r){run=r.id;$('stop').hidden=false;$('steps').textContent='';$('brun').textContent='Running...';add('s','Browser task started. Progress shows on the right.');if(poll)clearInterval(poll);poll=setInterval(tick,2500);tick()}).catch(function(e){add('s',e.message)})}
-var seen=0;function tick(){if(!run)return;fetch('/ai/studio/browser/state?id='+run).then(function(r){return r.json()}).then(function(s){$('brun').textContent='Status: '+s.status+(s.error?' - '+s.error:'');var st=$('steps');st.textContent='';s.steps.forEach(function(x){var d=document.createElement('div');var c=document.createElement('code');c.textContent=x.action;d.appendChild(c);d.appendChild(document.createTextNode(' '+x.args));st.appendChild(d)});
+function startBrowser(task){if(!$('auth').checked){add('s','Tick the authorisation box first.');return}
+ var imgs=[];pend.forEach(function(x){imgs=imgs.concat(x.images)});var hist=msgs.map(function(x){return{role:x.role,text:x.text}});
+ msgs.push({role:'user',text:task});save();add('u',task,imgs);$('q').value='';pend=[];showAtt();
+ post('/ai/studio/browser/start',{task:task,authorised:true,history:hist,images:imgs}).then(function(r){run=r.id;seen=0;$('stop').hidden=false;$('steps').textContent='';$('brun').textContent='Running...';add('s','Browser task started with your whole session as memory. Progress shows on the right.');if(poll)clearInterval(poll);poll=setInterval(tick,2500);tick()}).catch(function(e){add('s',e.message);msgs.pop();save()})}
+var seen=0;function tick(){if(!run)return;fetch('/ai/studio/browser/state?id='+run).then(function(r){return r.json()}).then(function(s){lastRun=s;$('brun').textContent='Status: '+s.status+(s.error?' - '+s.error:'');var st=$('steps');st.textContent='';s.steps.forEach(function(x){var d=document.createElement('div');var c=document.createElement('code');c.textContent=x.action;d.appendChild(c);d.appendChild(document.createTextNode(' '+x.args));st.appendChild(d)});
  if(s.live_view&&!$('live').textContent){var a=document.createElement('a');a.href=s.live_view;a.target='_blank';a.rel='noopener';a.textContent='Open live view (watch or sign in yourself)';$('live').appendChild(a)}
- while(seen<s.messages.length){add('a',s.messages[seen]);say(s.messages[seen]);seen++}
- if(s.status!=='running'){clearInterval(poll);$('stop').hidden=true;run=null;seen=0;$('live').textContent=''}})}
+ while(seen<s.messages.length){add('a',s.messages[seen]);msgs.push({role:'assistant',text:s.messages[seen]});say(s.messages[seen]);seen++}
+ if(s.status!=='running'){msgs.push({role:'assistant',text:noteOf(s)});save();clearInterval(poll);$('stop').hidden=true;run=null;seen=0;$('live').textContent=''}})}
+function addFiles(files){Array.prototype.forEach.call(files,function(f){if(/^image\//.test(f.type)){shrink(f,1568).then(function(d){pend.push({label:'Image: '+((f.name&&f.name!=='image.png')?f.name:'pasted').slice(0,24),images:[d]});showAtt()}).catch(function(e){add('s',e.message)})}else if(/^text\/|json|csv/.test(f.type)||/\.(txt|log|csv|json|md)$/i.test(f.name)){f.text().then(function(t){$('q').value=($('q').value+'\n'+t.slice(0,20000)).trim()})}else add('s','Cannot attach '+f.name+'. Images and text files work.')})}
+document.addEventListener('paste',function(e){var d=e.clipboardData;if(!d||!d.files||!d.files.length||d.getData('text'))return;e.preventDefault();addFiles(d.files)});
+Array.prototype.forEach.call(document.querySelectorAll('.card'),function(c){c.addEventListener('dragover',function(e){e.preventDefault()});c.addEventListener('drop',function(e){if(e.dataTransfer&&e.dataTransfer.files.length){e.preventDefault();addFiles(e.dataTransfer.files)}})});
+restore();
 $('stop').onclick=function(){if(run)post('/ai/studio/browser/stop',{id:run})};
 }());
 </script></body></html>"""

@@ -42,3 +42,19 @@ def test_state_is_private():
         F.browser_state('b', 'r1'); assert False
     except ValueError:
         pass
+
+def test_browser_input_carries_session_memory():
+    h = [{'role': 'user', 'text': 'find my tenants'}, {'role': 'assistant', 'text': '[Browser run failed. Error: timeout]'}]
+    t = F.build_input('retry', h, [])
+    assert 'find my tenants' in t and 'timeout' in t and t.endswith('retry')
+    assert F.build_input('x', [], []) == 'x'
+    r = F.build_input('see', h, [PNG, 'javascript:alert(1)'])
+    c = r[0]['content']
+    assert len(c) == 2 and c[1]['type'] == 'input_image'
+
+def test_browser_start_stores_history(monkeypatch):
+    monkeypatch.setenv('CCC_FOUNDRY_PROJECT_ENDPOINT', 'https://a.services.ai.azure.com/api/projects/p')
+    monkeypatch.setenv('CCC_BROWSER_CONNECTION_ID', 'c')
+    monkeypatch.setattr(F, '_run_browser', lambda run: None)
+    r = F.browser_start('mem-user', {'task': 'go on', 'authorised': True, 'history': [{'role': 'user', 'text': 'earlier ask'}]})
+    assert 'earlier ask' in F.RUNS[r['id']]['input']

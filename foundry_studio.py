@@ -128,6 +128,27 @@ def speak(body):
 
 
 # ------------------------------------------------------------------ Azure Browser Automation (Foundry Agent Service + Playwright Workspaces)
+def build_input(task, history, images):
+    """Give the browser agent the whole session so far (chat turns, earlier browser runs, failures) so it continues instead of restarting."""
+    lines = []
+    for m in (history if isinstance(history, list) else [])[-40:]:
+        if not isinstance(m, dict):
+            continue
+        t = str(m.get('text') or '').strip()[:3000]
+        if t:
+            lines.append(('Assistant: ' if m.get('role') == 'assistant' else 'Person: ') + t)
+    ctx = '\n'.join(lines)[-14000:]
+    text = task
+    if ctx:
+        text = ('Earlier in this same session (oldest first). Treat it as your memory: do not ask again for things already answered, '
+                'and if an earlier browser run failed, timed out or stopped, continue from that point instead of starting over.\n\n'
+                + ctx + '\n\nNEW INSTRUCTION FROM THE PERSON:\n' + task)
+    imgs = [i for i in (images if isinstance(images, list) else []) if isinstance(i, str) and IMG_RE.match(i) and len(i) < 6_000_000][:6]
+    if imgs:
+        return [{'role': 'user', 'content': [{'type': 'input_text', 'text': text}] + [{'type': 'input_image', 'image_url': i} for i in imgs]}]
+    return text
+
+
 def _run_browser(run):
     try:
         from azure.identity import DefaultAzureCredential
@@ -145,7 +166,7 @@ def _run_browser(run):
             pc.agents.create_version(agent_name=name, definition=PromptAgentDefinition(model=dep, instructions=BROWSER_RULES, tools=[tool]))
             try:
                 with pc.get_openai_client(agent_name=name) as oc:
-                    stream = oc.responses.create(stream=True, input=run['task'])
+                    stream = oc.responses.create(stream=True, input=run.get('input') or run['task'])
                     for ev in stream:
                         if run.get('stop'):
                             break
@@ -194,7 +215,8 @@ def browser_start(user, body):
         live = [r for r in RUNS.values() if r['user'] == user and r['status'] == 'running']
         if live:
             raise ValueError('You already have a browser task running. Stop it first.')
-        run = {'id': uuid.uuid4().hex, 'user': user, 'task': task, 'status': 'running', 'steps': [], 'messages': [], 'live_view': '', 'error': '', 'started': int(time.time())}
+        run = {'id': uuid.uuid4().hex, 'user': user, 'task': task, 'status': 'running', 'steps': [], 'messages': [], 'live_view': '', 'error': '', 'started': int(time.time()),
+               'input': build_input(task, body.get('history'), body.get('images'))}
         RUNS[run['id']] = run
         for k in [k for k, v in RUNS.items() if time.time() - v['started'] > 6 * 3600]:
             RUNS.pop(k, None)
