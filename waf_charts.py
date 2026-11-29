@@ -17,8 +17,16 @@ def _money(v, cur=''):
     return f"{cur + ' ' if cur else ''}{v:,.0f}"
 
 
+FONT, FONTB = 'Helvetica', 'Helvetica-Bold'
+
+
+def use_font(regular, bold):
+    global FONT, FONTB
+    FONT, FONTB = regular, bold
+
+
 def _s(d, x, y, t, size=7.5, color=INK, anchor='start', bold=False):
-    d.add(String(x, y, str(t), fontSize=size, fillColor=color, textAnchor=anchor, fontName='Helvetica-Bold' if bold else 'Helvetica'))
+    d.add(String(x, y, str(t), fontSize=size, fillColor=color, textAnchor=anchor, fontName=FONTB if bold else FONT))
 
 
 def _fit(t, n):

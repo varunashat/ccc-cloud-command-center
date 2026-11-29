@@ -305,6 +305,31 @@ def collect(call, tenant, subs, progress=lambda m: None, budget_s=420, now=None,
             ev['warnings'].append(f'Cost for {s[:8]}…: {e}')
             ev['source_status']['cost'] = 'failed'
     ev['cost'], ev['cost_total'], ev['cost_by_service'], ev['currency'] = cost, round(total, 2), by_service, cur or 'USD'
+    ev['cost_trend'], ev['cost_meters'] = {}, []
+    meters = {}
+    for s in (subs if want('cost') and ev['source_status'].get('cost') == 'ok' else []):
+        url = f'{az.ARM}/subscriptions/{s}/providers/Microsoft.CostManagement/query?api-version=2023-03-01'
+        try:
+            first = (now.replace(day=1) - dt.timedelta(days=100)).replace(day=1)
+            body = {'type': 'ActualCost', 'timeframe': 'Custom', 'timePeriod': {'from': az.iso_z(first), 'to': az.iso_z(now)},
+                    'dataset': {'granularity': 'Monthly', 'aggregation': {'c': {'name': 'Cost', 'function': 'Sum'}}}}
+            for r in az._cm_rows(call, url, body, tenant):
+                m = str(r.get('BillingMonth') or r.get('UsageDate') or '')[:7]
+                if m:
+                    ev['cost_trend'][m] = ev['cost_trend'].get(m, 0) + float(r.get('Cost') or r.get('PreTaxCost') or 0)
+        except Exception as e:
+            ev['warnings'].append(f'Monthly cost trend for {s[:8]}…: {e}')
+        try:
+            body = {'type': 'ActualCost', 'timeframe': 'Custom', 'timePeriod': {'from': az.iso_z(now - dt.timedelta(days=30)), 'to': az.iso_z(now)},
+                    'dataset': {'granularity': 'None', 'aggregation': {'c': {'name': 'Cost', 'function': 'Sum'}},
+                                'grouping': [{'type': 'Dimension', 'name': 'MeterCategory'}, {'type': 'Dimension', 'name': 'Meter'}]}}
+            for r in az._cm_rows(call, url, body, tenant):
+                k = (str(r.get('MeterCategory') or 'Other'), str(r.get('Meter') or ''))
+                meters[k] = meters.get(k, 0) + float(r.get('Cost') or r.get('PreTaxCost') or 0)
+        except Exception as e:
+            ev['warnings'].append(f'Meter cost for {s[:8]}…: {e}')
+    ev['cost_meters'] = [{'category': k[0], 'meter': k[1], 'cost': round(v, 2)} for k, v in sorted(meters.items(), key=lambda kv: -kv[1])[:60]]
+    ev['cost_trend'] = {k: round(v, 2) for k, v in sorted(ev['cost_trend'].items())}
     progress('Reading VM sizes…')
     ev['vm_sizes'] = vm_size_table(call, tenant, ev['inventory']) if want('vmsizes') else {}
     ev['source_status']['vmsizes'] = 'ok' if want('vmsizes') else 'skipped'
@@ -1019,7 +1044,7 @@ def analyze(ev, modules=None):
             'modules': mod_summary, 'verified': verified, 'needs_evidence': needs,
             'top_actions': [{'pillar': f['pillar'], 'module': MODULES[f['module']], 'title': f['title'], 'severity': f['severity'], 'count': f['count'], 'saving': f['saving'], 'recommendation': f['recommendation']} for f in top],
             'summary': {'resources': len(inv), 'subscriptions': subs_n, 'cost_30d': ev.get('cost_total', 0), 'currency': ev.get('currency', 'USD'),
-                        'cost_by_service': sorted(((k, round(v, 2)) for k, v in ev.get('cost_by_service', {}).items()), key=lambda kv: -kv[1])[:15],
+                        'cost_trend': ev.get('cost_trend', {}), 'cost_meters': ev.get('cost_meters', []), 'cost_by_service': sorted(((k, round(v, 2)) for k, v in ev.get('cost_by_service', {}).items()), key=lambda kv: -kv[1])[:15],
                         'estimated_saving_30d': sav, 'estimated_saving_uncapped': sav_raw, 'saving_capped': sav_capped, 'gross_saving_30d': gross, 'findings': len(R.findings), 'high': sum(1 for f in R.findings if f['severity'] == 'High'),
                         'metrics_read': len(metrics), 'metrics_planned': ev.get('metrics_planned', 0), 'tag_coverage': tag_cov,
                         'types': sorted(((k, len(v)) for k, v in by_type.items() if '/' in k and k.count('/') == 1), key=lambda kv: -kv[1])[:20]},
@@ -1030,4 +1055,9 @@ def analyze(ev, modules=None):
         out['analytics'] = wi.analytics(out, ev)
     except Exception as exc:
         out['warnings'].append(f'Analytics skipped: {exc}')
+    try:
+        import waf_cost
+        out['cost_report'] = waf_cost.build(inv, ev, out)
+    except Exception as exc:
+        out['warnings'].append(f'Cost report model skipped: {exc}')
     return out

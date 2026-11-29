@@ -258,7 +258,7 @@ def export_xlsx(rec, path):
     wb.save(path)
 
 
-def build_pdf(rec):
+def build_pdf_legacy(rec):
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4, landscape
     from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
@@ -555,3 +555,14 @@ def install(handler_cls):
     handler_cls.do_GET = do_GET
     handler_cls.do_POST = do_POST
     handler_cls._waf_installed = True
+
+
+def build_pdf(rec):
+    """Management report in the UASG house style (waf_costreport). The earlier layout stays available as build_pdf_legacy."""
+    try:
+        import waf_costreport
+        return waf_costreport.build_pdf(rec)
+    except Exception as exc:
+        import traceback
+        traceback.print_exc()
+        return build_pdf_legacy(rec)
