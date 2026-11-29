@@ -62,7 +62,7 @@ Q_DEFENDER = ("SecurityResources | where type =~ 'microsoft.security/assessments
               "| project id, subscriptionId, name=tostring(properties.displayName), severity=tostring(properties.metadata.severity), "
               "resource=tostring(properties.resourceDetails.Id)")
 Q_BACKUP = ("RecoveryServicesResources | where type =~ 'microsoft.recoveryservices/vaults/backupfabrics/protectioncontainers/protecteditems' "
-            "| project source=tostring(properties.sourceResourceId)")
+            "| project source=tostring(properties.sourceResourceId), vault=tostring(split(id, '/backupFabrics')[0]), kind=tostring(properties.backupManagementType), ds=tostring(properties.workloadType), policy=tostring(properties.policyName), status=tostring(properties.lastBackupStatus), subscriptionId")
 Q_RBAC = ("AuthorizationResources | where type =~ 'microsoft.authorization/roleassignments' "
           "| project subscriptionId, principalType=tostring(properties.principalType), role=tostring(properties.roleDefinitionId), scope=tostring(properties.scope), principal=tostring(properties.principalId)")
 Q_POLICY = ("PolicyResources | where type =~ 'microsoft.authorization/policyassignments' "
@@ -270,7 +270,9 @@ def collect(call, tenant, subs, progress=lambda m: None, budget_s=420, now=None,
     ev['inventory'] = part('inventory', 'Reading every resource (Resource Graph)…', lambda: az.rg_query(call, subs, Q_INVENTORY, tenant), [])
     ev['advisor'] = az.parse_advisor(part('advisor', 'Reading Azure Advisor…', lambda: az.rg_query(call, subs, Q_ADVISOR, tenant), []))
     ev['defender'] = part('defender', 'Reading Defender for Cloud assessments…', lambda: az.rg_query(call, subs, Q_DEFENDER, tenant), [])
-    ev['backup'] = {low(r.get('source')) for r in part('backup', 'Reading backup coverage…', lambda: az.rg_query(call, subs, Q_BACKUP, tenant), [])}
+    bk_rows = part('backup', 'Reading backup coverage…', lambda: az.rg_query(call, subs, Q_BACKUP, tenant), [])
+    ev['backup'] = {low(r.get('source')) for r in bk_rows}
+    ev['backup_items'] = [{k: r.get(k) for k in ('vault', 'kind', 'ds', 'policy', 'status', 'source')} for r in bk_rows[:3000]]
     ev['policy'] = part('policy', 'Reading policy assignments…', lambda: az.rg_query(call, subs, Q_POLICY, tenant), [])
     ev['rbac'] = part('rbac', 'Reading RBAC role assignments…', lambda: az.rg_query(call, subs, Q_RBAC, tenant), [])
     plans = {}
@@ -333,6 +335,14 @@ def collect(call, tenant, subs, progress=lambda m: None, budget_s=420, now=None,
     progress('Reading VM sizes…')
     ev['vm_sizes'] = vm_size_table(call, tenant, ev['inventory']) if want('vmsizes') else {}
     ev['source_status']['vmsizes'] = 'ok' if want('vmsizes') else 'skipped'
+    ev['pricing'] = {}
+    if want('cost'):
+        try:
+            import waf_pricing
+            pairs = [((v.get('properties') or {}).get('hardwareProfile', {}).get('vmSize'), v.get('location')) for v in ev['inventory'] if low(v.get('type')) == 'microsoft.compute/virtualmachines']
+            ev['pricing'] = waf_pricing.price_sizes([p for p in pairs if p[0] and p[1]])
+        except Exception as exc:
+            ev['warnings'].append(f'Reservation pricing unavailable: {exc}')
     # metrics
     deadline = time.time() + budget_s
     todo = []
@@ -1044,7 +1054,7 @@ def analyze(ev, modules=None):
             'modules': mod_summary, 'verified': verified, 'needs_evidence': needs,
             'top_actions': [{'pillar': f['pillar'], 'module': MODULES[f['module']], 'title': f['title'], 'severity': f['severity'], 'count': f['count'], 'saving': f['saving'], 'recommendation': f['recommendation']} for f in top],
             'summary': {'resources': len(inv), 'subscriptions': subs_n, 'cost_30d': ev.get('cost_total', 0), 'currency': ev.get('currency', 'USD'),
-                        'cost_trend': ev.get('cost_trend', {}), 'cost_meters': ev.get('cost_meters', []), 'cost_by_service': sorted(((k, round(v, 2)) for k, v in ev.get('cost_by_service', {}).items()), key=lambda kv: -kv[1])[:15],
+                        'cost_trend': ev.get('cost_trend', {}), 'pricing_sizes': len(ev.get('pricing', {})), 'cost_meters': ev.get('cost_meters', []), 'cost_by_service': sorted(((k, round(v, 2)) for k, v in ev.get('cost_by_service', {}).items()), key=lambda kv: -kv[1])[:15],
                         'estimated_saving_30d': sav, 'estimated_saving_uncapped': sav_raw, 'saving_capped': sav_capped, 'gross_saving_30d': gross, 'findings': len(R.findings), 'high': sum(1 for f in R.findings if f['severity'] == 'High'),
                         'metrics_read': len(metrics), 'metrics_planned': ev.get('metrics_planned', 0), 'tag_coverage': tag_cov,
                         'types': sorted(((k, len(v)) for k, v in by_type.items() if '/' in k and k.count('/') == 1), key=lambda kv: -kv[1])[:20]},

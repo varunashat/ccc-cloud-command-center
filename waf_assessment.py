@@ -126,6 +126,9 @@ def start(user, tenant, subs, customer, modules=None):
 
 
 # ----------------------------------------------------------------------------- reports
+import waf_cost as wc_
+
+
 def export_xlsx(rec, path):
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill, Alignment
@@ -243,6 +246,32 @@ def export_xlsx(rec, path):
               [22, 18, 18, 18, 18, 70, 10, 8, 28, 22])
         sheet('VNet to VNet', ['From \\ To'] + net.get('vnet_names', []), [[r_['vnet']] + [c_['text'] for c_ in r_['cells']] for r_ in net['vnet_matrix']], [24] + [26] * len(net.get('vnet_names', [])))
         sheet('Route tables', ['Route table', 'Routes', 'Attached to subnets', 'BGP propagation off'], [[t['name'], '; '.join(t['routes']), ', '.join(t['subnets']), 'yes' if t['bgp_off'] else 'no'] for t in net['route_tables']], [26, 70, 50, 14])
+    K = res.get('cost_report')
+    if K and K.get('has_cost') and K.get('ops'):
+        S_ = K['sum']
+        sheet('Cost summary', ['Item', 'Conservative', 'Optimistic'], [['Current monthly spend (30 days)', S_['spend'], S_['spend']], ['Gross saving per month', S_['gross_cons'], S_['gross_opt']], ['Less overlap on compute levers', -S_['overlap_cons'], -S_['overlap_opt']],
+              ['Net saving per month', S_['net_cons'], S_['net_opt']], ['Net saving per year', round(12 * S_['net_cons'], 2), round(12 * S_['net_opt'], 2)], ['Net saving over 3 years', round(36 * S_['net_cons'], 2), round(36 * S_['net_opt'], 2)],
+              ['Optimised monthly spend', S_['opt_spend_cons'], S_['opt_spend_opt']], ['Reduction in monthly bill %', S_['pct_cons'], S_['pct_opt']], [], ['Lever', 'Conservative', 'Optimistic', 'Opportunities']] +
+             [[lv['name'], lv['cons'], lv['opt'], lv['n']] for lv in S_['levers']], [44, 16, 16, 14])
+        sheet('Opportunities', ['ID', 'Lever', 'Area', 'Remediation', 'Effort', 'Phase', 'Downtime', 'Saved / month (cons.)', 'Saved / month (opt.)', 'Saved / year (opt.)', 'Affected', 'Basis', 'Examples'],
+              [[o['id'], wc_.LEVERS[o['lever']][0], o['area'], o['action'], o['effort'], ('0-30 days', '30-60 days', '60-90 days')[o['phase']], o['downtime'], o['cons'], o['opt'], round(12 * o['opt'], 2), o['count'], o['basis'], ', '.join(o['items'])] for o in K['ops']],
+              [9, 24, 32, 70, 9, 11, 20, 14, 14, 14, 9, 50, 40])
+        sheet('Roadmap', ['Phase', 'Window', 'ID', 'Area', 'Saved / month (cons.)', 'Saved / month (opt.)'], [[p_['name'], p_['tag'], o['id'], o['area'], o['cons'], o['opt']] for p_ in K['phases'] for o in p_['items']], [14, 12, 9, 44, 16, 16])
+        sheet('Downtime plan', ['Change', 'Impacted resources', 'Why', 'Estimated downtime'], [[d_['change'], d_['resources'], d_['why'], d_['down']] for d_ in K['downtime']], [36, 40, 60, 20])
+        sheet('Spend by category', ['Category', 'Cost / 30 days'], [[k_, v_] for k_, v_ in K['categories']], [34, 16])
+        sheet('Top meters', ['Meter', 'Category', 'Cost / 30 days', '% of spend'], [[m['meter'], m['category'], m['cost'], m['pct']] for m in K['top_meters']], [60, 22, 16, 12])
+        sheet('Monthly trend', ['Month', 'Cost', 'Spike'], [[t['month'], t['cost'], 'yes' if t['spike'] else ''] for t in K['trend']], [12, 14, 8])
+        R_ = K['reserved']
+        if R_['rows']:
+            sheet('Reserved instances', ['VM', 'Size', 'PAYG / month', '1-yr RI', '3-yr RI', '1-yr Savings Plan', '3-yr Savings Plan', 'Saved / month (3-yr RI)', 'Price source'],
+                  [[x['name'], x['size'], x['payg'], x['ri1'], x['ri3'], x['sp1'], x['sp3'], x['save'], 'Retail Prices API' if x['priced'] else 'flat estimate'] for x in R_['rows']], [26, 22, 14, 12, 12, 16, 16, 20, 18])
+        if K['apps']['rows']:
+            sheet('App Services', ['App', 'Status', 'Region', 'Plan', 'Tier', 'Cost / month', '3-yr RI / month', 'Saved / month'], [[x['name'], x['status'], x['region'], x['plan'], x['tier'], x['cost'], x['ri'], x['save']] for x in K['apps']['rows']], [30, 12, 14, 26, 10, 14, 16, 14])
+        if K['cleanup']['rows']:
+            sheet('Clean-up', ['Category', 'Count', 'Saved / month (up to)', 'Action', 'Examples'], [[x['label'], x['count'], round(x['saving'], 2), x['action'], ', '.join(x['names'][:6])] for x in K['cleanup']['rows']], [34, 8, 18, 70, 50])
+        if K['backup']['rows']:
+            sheet('Backup vaults', ['Vault', 'Region', 'Storage redundancy', 'Protected items', 'Types', 'Policies', 'Failed backups', 'Cost / 30 days', 'Saved / month (cons.)', 'Saved / month (opt.)', 'Recommendation'],
+                  [[x['name'], x['region'], x['redundancy'], x['items'], x['types'], x['policies'], x['failed'], x['cost'], x['cons'], x['opt'], x['rec']] for x in K['backup']['rows']], [26, 12, 18, 12, 30, 24, 10, 12, 14, 14, 70])
     A = res.get('architecture')
     if A:
         sheet('Endpoints by service', ['Service', 'Layer', 'Total', 'Public', 'Restricted', 'Private', 'Internal', 'Private endpoints', 'Public examples'],

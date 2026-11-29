@@ -271,6 +271,8 @@ class Ctx:
             add(('plan', 'Remediation Plan with Quantified Savings', f"All {self.sum['n_ops']} opportunities, monthly and annual saving"))
             if self.cost['reserved']['n']:
                 add(('ri', 'Reserved Instance Analysis', f"{self.cost['reserved']['n']} VMs: pay-as-you-go vs 3-year reservation"))
+            if self.cost['backup']['vaults'] or self.cost['backup']['unprotected_vms']:
+                add(('backup', 'Backup & Data Protection Detail', 'Vaults, redundancy, cost and unprotected VMs'))
             if self.cost['apps']['n']:
                 add(('apps', 'App Services: Consolidation & Reservations', f"{self.cost['apps']['n']} web apps across {self.cost['apps']['regions']} regions"))
             if self.cost['cleanup']['total']:
@@ -480,18 +482,47 @@ def ch_plan(S, c):
 
 def ch_ri(S, c):
     r = c.cost['reserved']
-    h1(S, c.n('ri'), 'Reserved Instance Analysis: Virtual Machines', f"{r['n']} VMs priced on pay-as-you-go versus 3-year Reserved Instances.")
-    tiles(S, [(money(r['payg'], c.cur), f"current monthly cost (PAYG) for {r['n']} VMs", 'blue'), (money(r['ri'], c.cur), 'projected monthly cost on 3-yr RI', 'blue'), (money(r['save'], c.cur), f"cost saved per month ({money(12 * r['save'], c.cur)} per year)", 'green'), (f"{r['pct']}%", 'average saving vs pay-as-you-go', 'green')], big=19)
+    h1(S, c.n('ri'), 'Reserved Instance Analysis: Virtual Machines', f"{r['running']} running VMs priced pay-as-you-go versus 1-year and 3-year Reserved Instances and Savings Plans.")
+    tiles(S, [(money(r['running_payg'], c.cur), f"current monthly cost (PAYG) of {r['running']} running VMs", 'blue'), (money(r['tot']['ri3'], c.cur), 'projected monthly cost on 3-year RI', 'blue'), (money(r['save'], c.cur), f"saved per month on 3-year RI ({money(12 * r['save'], c.cur)} per year)", 'green'), (f"{r['pct']}%", 'average saving vs pay-as-you-go', 'green')], big=19)
+    S.append(table([['Option', 'Monthly cost', 'Saved / month', 'Saved / year'],
+                    ['Pay-as-you-go (today)', money(r['running_payg'], c.cur), '-', '-'],
+                    ['1-year Reserved Instance', money(r['tot']['ri1'], c.cur), g(money(r['running_payg'] - r['tot']['ri1'], c.cur)), g(money(12 * (r['running_payg'] - r['tot']['ri1']), c.cur))],
+                    ['3-year Reserved Instance', money(r['tot']['ri3'], c.cur), g(money(r['save'], c.cur)), g(money(12 * r['save'], c.cur))],
+                    ] + ([['1-year Savings Plan', money(r['tot']['sp1'], c.cur), g(money(r['running_payg'] - r['tot']['sp1'], c.cur)), g(money(12 * (r['running_payg'] - r['tot']['sp1']), c.cur))],
+                          ['3-year Savings Plan', money(r['tot']['sp3'], c.cur), g(money(r['save_sp3'], c.cur)), g(money(12 * r['save_sp3'], c.cur))]] if r.get('sp_any') else []), [FW * .4, FW * .2, FW * .2, FW * .2], align_right=(1, 2, 3)))
+    S.append(Paragraph('Reservations give the deepest discount for a fixed size and region; a Savings Plan is more flexible if sizes or regions will change.', NOTE))
     if r['top']:
         S.append(Paragraph('Top VMs by monthly saving: PAYG vs 3-year RI', H3))
         S.append(col_chart([(x['name'][:12], [(x['payg'], BAR_DARK), (x['ri'], BAR_GREEN)], None) for x in r['top']], fmt=lambda v: money(v, c.cur), h=210, legend=[('PAYG', BAR_DARK), ('3-yr RI', BAR_GREEN)]))
+        S.append(table([['VM', 'Size', 'PAYG / mo', '1-yr RI', '3-yr RI', '3-yr SP', 'Saved / mo (3-yr)']] + [[E(x['name']), E(x['size'] or ''), money(x['payg'], c.cur), money(x['ri1'] or 0, c.cur), money(x['ri3'] or 0, c.cur), (money(x['sp3'], c.cur) if x['sp3'] is not None else 'n/a'), g(money(x['save'], c.cur)) + ('' if x['priced'] else '*')] for x in r['rows'][:20]],
+                       [FW * .22, FW * .2, FW * .12, FW * .1, FW * .1, FW * .1, FW * .16], align_right=(2, 3, 4, 5, 6)))
+        S.append(Paragraph('* estimated with a flat discount because no list price was found for this size and region.', NOTE))
     S.append(Paragraph('Remediation', H2))
-    bl = [f"Reserve only running 24x7 VMs: {r['running']} running VMs save {money(r['running_save'], c.cur)} per month ({money(12 * r['running_save'], c.cur)} per year)."]
+    bl = [f"Reserve only running 24x7 VMs: {r['running']} running VMs save {money(r['save'], c.cur)} per month ({money(12 * r['save'], c.cur)} per year) on 3-year reservations."]
     if r['stopped']:
         bl.append(f"Hold the {r['stopped']} stopped VMs (e.g. {E(', '.join(r['stopped_names'][:3]))}): decommission or confirm before committing.")
-    bl.append('Rightsize first, then purchase at shared scope across subscriptions.')
+    bl.append('Rightsize first, then purchase at shared scope across subscriptions so the discount follows the VMs.')
     bullets(S, bl)
     callout(S, 'Note:', f"These savings overlap with the Commitment discounts lever and are not additive to the totals in this report. {E(r['basis'])}", BLUE, colors.HexColor('#e8f1fb'))
+    S.append(PageBreak())
+
+
+def ch_backup(S, c):
+    b = c.cost['backup']
+    h1(S, c.n('backup'), 'Backup & Data Protection Detail', f"{b['vaults']} Recovery Services vault(s), {b['protected']} protected items, {b['unprotected_vms']} of {b['vms']} VMs without backup.")
+    tiles(S, [(str(b['vaults']), 'Recovery Services vaults', 'blue'), (money(b['cost'], c.cur), 'vault cost per 30 days', 'blue'), (str(b['unprotected_vms']), 'VMs with no backup', 'blue'), (rng(b['cons'], b['opt'], c.cur) if b['opt'] else '-', 'potential saving per month', 'green')], big=19)
+    if b['rows']:
+        S.append(table([['Vault', 'Region', 'Storage', 'Protected', 'Cost / mo', 'Recommendation']] + [[E(r['name']), E(r['region']), E(r['redundancy']), E(f"{r['items']}" + (f" ({r['types']})" if r['types'] else '')), money(r['cost'], c.cur), E(r['rec'])] for r in b['rows'][:25]],
+                       [FW * .16, FW * .1, FW * .12, FW * .17, FW * .1, FW * .35], align_right=(4,)))
+    bl = []
+    if b['unprotected_vms']:
+        bl.append(f"<b>{b['unprotected_vms']} VMs have no backup</b>, e.g. {E(', '.join(b['unprotected_names'][:4]))}. Protect production first with an Azure Backup policy.")
+    if b['failed']:
+        bl.append(f"<b>{b['failed']} protected items report a failed or warning backup.</b> Fix these before relying on them for recovery.")
+    bl.append('Storage redundancy cannot be changed on a vault that already protects items: create a new locally redundant vault, re-protect, then retire the old one once retention allows.')
+    bl.append('Agree an RPO and retention matrix per workload; move long-term points to the archive tier.')
+    S.append(Paragraph('Remediation', H2))
+    bullets(S, bl)
     S.append(PageBreak())
 
 
@@ -751,7 +782,7 @@ def build_pdf(rec):
     S = []
     cover(S, c)
     contents(S, c)
-    fns = {'summary': ch_summary, 'glance': ch_glance, 'spend': ch_spend, 'levers': ch_levers, 'findings': ch_findings, 'plan': ch_plan, 'ri': ch_ri, 'apps': ch_apps, 'clean': ch_clean, 'road': ch_road, 'down': ch_down,
+    fns = {'summary': ch_summary, 'glance': ch_glance, 'spend': ch_spend, 'levers': ch_levers, 'findings': ch_findings, 'plan': ch_plan, 'ri': ch_ri, 'backup': ch_backup, 'apps': ch_apps, 'clean': ch_clean, 'road': ch_road, 'down': ch_down,
            'arch': ch_arch, 'sec': ch_sec, 'net': ch_net, 'foundry': ch_foundry, 'obs': ch_obs, 'reg': ch_reg, 'basis': ch_basis}
     for k, _, _ in c.chapters:
         try:

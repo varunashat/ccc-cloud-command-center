@@ -39,3 +39,27 @@ class CostReport(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class RiBackup(unittest.TestCase):
+    def test_reserved_uses_real_prices_then_flat(self):
+        inv = [{'id': '/x/vm1', 'name': 'vm1', 'type': 'microsoft.compute/virtualmachines', 'location': 'uaenorth', 'properties': {'hardwareProfile': {'vmSize': 'Standard_D4s_v5'}}},
+               {'id': '/x/vm2', 'name': 'vm2', 'type': 'microsoft.compute/virtualmachines', 'location': 'uaenorth', 'properties': {'hardwareProfile': {'vmSize': 'Standard_X'}}}]
+        res = {'utilization': [{'name': 'vm1', 'size': 'Standard_D4s_v5', 'power': 'running', 'cost_30d': 200.0}, {'name': 'vm2', 'size': 'Standard_X', 'power': 'running', 'cost_30d': 100.0}]}
+        ev = {'pricing': {'Standard_D4s_v5|uaenorth': {'payg': 100.0, 'ri1': 60.0, 'ri3': 40.0, 'sp3': 55.0}}}
+        r = wc.reserved(res, inv, ev)
+        self.assertEqual(r['priced'], 1)
+        a = next(x for x in r['rows'] if x['name'] == 'vm1')
+        self.assertAlmostEqual(a['ri3'], 80.0)         # 60% real discount on 200
+        b = next(x for x in r['rows'] if x['name'] == 'vm2')
+        self.assertAlmostEqual(b['ri3'], 62.0)         # flat 38%
+        self.assertGreater(r['save'], 0)
+
+    def test_backup_detail(self):
+        vid = '/subscriptions/s/resourcegroups/rg-dev/providers/microsoft.recoveryservices/vaults/rsv-dev'
+        inv = [{'id': vid, 'name': 'rsv-dev', 'type': 'microsoft.recoveryservices/vaults', 'location': 'uaenorth', 'resourceGroup': 'rg-dev', 'properties': {'redundancySettings': {'standardTierStorageRedundancy': 'GeoRedundant'}}}]
+        ev = {'cost': {vid: 100.0}, 'backup_items': [{'vault': vid, 'ds': 'VM', 'policy': 'Daily', 'status': 'Completed'}], 'backup': {'/x/vm1'}}
+        b = wc.backup_detail(inv, ev)
+        self.assertEqual(b['rows'][0]['redundancy'], 'GeoRedundant')
+        self.assertTrue(b['rows'][0]['nonprod'])
+        self.assertAlmostEqual(b['opt'], 43.0)

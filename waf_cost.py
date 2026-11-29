@@ -69,6 +69,10 @@ def cat_of(category, meter=''):
     return 'Other'
 
 
+def money_(v):
+    return f'${v:,.0f}'
+
+
 def _money(v):
     return f'${v:,.0f}'
 
@@ -190,16 +194,45 @@ def trend(res):
     return out
 
 
-def reserved(res):
-    """VMs priced pay-as-you-go versus a 3-year reservation. The discount is the typical Linux/Windows 3-year figure; confirm in Azure Pricing."""
-    DISC = .38
+def reserved(res, inv=None, ev=None):
+    """Running VMs priced pay-as-you-go versus 1 and 3-year reservations and savings plans. Per-size discounts come from the public Azure Retail Prices API
+    (ev['pricing']); a VM size without a price falls back to a typical flat discount, and the report says how many were priced from real prices."""
+    FLAT = {'ri1': .20, 'ri3': .38, 'sp1': .15, 'sp3': .28}
+    pricing = (ev or {}).get('pricing') or {}
+    where = {}
+    for v in inv or []:
+        if str(v.get('type', '')).lower() == 'microsoft.compute/virtualmachines':
+            where[str(v.get('name', '')).lower()] = (((v.get('properties') or {}).get('hardwareProfile') or {}).get('vmSize'), v.get('location'))
     vms = [u for u in res['utilization'] if str(u.get('power', '')).lower() not in ('plan', 'database') and u.get('cost_30d')]
     running = [u for u in vms if str(u.get('power', '')).lower() in ('running', 'vm running', 'starting')]
     stopped = [u for u in vms if str(u.get('power', '')).lower() in ('deallocated', 'stopped', 'vm deallocated', 'vm stopped')]
-    payg = sum(u['cost_30d'] for u in vms)
-    rows = sorted(({'name': u['name'], 'size': u['size'], 'payg': u['cost_30d'], 'ri': round(u['cost_30d'] * (1 - DISC), 2), 'save': round(u['cost_30d'] * DISC, 2), 'power': u['power']} for u in running), key=lambda r: -r['save'])
-    return {'n': len(vms), 'running': len(running), 'stopped': len(stopped), 'payg': round(payg, 2), 'ri': round(payg * (1 - DISC), 2), 'save': round(payg * DISC, 2), 'pct': int(DISC * 100),
-            'running_save': round(sum(r['save'] for r in rows), 2), 'top': rows[:10], 'stopped_names': [u['name'] for u in stopped[:6]], 'basis': 'Typical 3-year reservation discount; confirm in the Azure pricing calculator.'}
+    rows, real = [], 0
+    for u in running:
+        size, loc = where.get(str(u['name']).lower(), (u.get('size'), None))
+        p = pricing.get(f'{size}|{loc}')
+        d = wp_discounts(p) if p else {}
+        priced = bool(p)
+        real += priced
+        row = {'name': u['name'], 'size': size or u.get('size'), 'power': u['power'], 'payg': u['cost_30d'], 'priced': priced}
+        for k in ('ri1', 'ri3', 'sp1', 'sp3'):
+            dk = d.get(k) if priced else FLAT[k]
+            row[k] = round(u['cost_30d'] * (1 - dk), 2) if dk is not None else None
+            row['d_' + k] = dk
+        row['ri'], row['save'] = row['ri3'] if row['ri3'] is not None else row['ri1'], round(u['cost_30d'] - (row['ri3'] if row['ri3'] is not None else row['ri1'] or u['cost_30d']), 2)
+        rows.append(row)
+    rows.sort(key=lambda r: -r['save'])
+    payg = sum(r['payg'] for r in rows)
+    tot = {k: round(sum((r[k] if r[k] is not None else r['payg']) for r in rows), 2) for k in ('ri1', 'ri3', 'sp1', 'sp3')}
+    return {'n': len(vms), 'running': len(running), 'stopped': len(stopped), 'payg': round(sum(u['cost_30d'] for u in vms), 2), 'running_payg': round(payg, 2), 'tot': tot,
+            'ri': tot['ri3'], 'save': round(payg - tot['ri3'], 2), 'pct': round(100 * (payg - tot['ri3']) / payg) if payg else 0,
+            'save1': round(payg - tot['ri1'], 2), 'save_sp3': round(payg - tot['sp3'], 2), 'running_save': round(payg - tot['ri3'], 2), 'top': rows[:10], 'rows': rows[:60], 'priced': real, 'sp_any': any(r['sp3'] is not None for r in rows),
+            'stopped_names': [u['name'] for u in stopped[:6]],
+            'basis': (f"Per-size prices from the Azure Retail Prices API for {real} of {len(rows)} running VMs; the rest use typical flat discounts (1-year 20%, 3-year 38%, savings plan 15% / 28%). Confirm in the Azure pricing calculator before purchase." if rows else '')}
+
+
+def wp_discounts(p):
+    import waf_pricing
+    return waf_pricing.discounts(p)
 
 
 def app_services(inv, ev):
@@ -244,6 +277,52 @@ def cleanup(res):
     return {'rows': rows, 'total': sum(g['count'] for g in rows), 'high': hi, 'saving': round(sum(g['saving'] for g in rows), 2)}
 
 
+def backup_detail(inv, ev):
+    """Per Recovery Services vault: what it protects, how its storage is replicated, what it costs, and where redundancy can be reduced.
+    Storage redundancy of a vault cannot be changed once items are protected, so the fix is a new locally redundant vault for non-production."""
+    low = lambda x: str(x or '').lower()
+    cost = ev.get('cost', {})
+    items = ev.get('backup_items') or []
+    vaults = [v for v in inv if low(v.get('type')) == 'microsoft.recoveryservices/vaults']
+    rows = []
+    for v in vaults:
+        vid = low(v['id'])
+        mine = [i for i in items if low(i.get('vault')) == vid]
+        red = ((v.get('properties') or {}).get('redundancySettings') or {}).get('standardTierStorageRedundancy') or ''
+        by = {}
+        for i in mine:
+            k = i.get('ds') or i.get('kind') or 'Other'
+            by[k] = by.get(k, 0) + 1
+        pols = sorted({i.get('policy') for i in mine if i.get('policy')})
+        failed = sum(1 for i in mine if low(i.get('status')) not in ('completed', '', 'none') and 'warning' not in low(i.get('status')))
+        c = round(cost.get(vid, 0), 2)
+        env = low(f"{v.get('name')} {v.get('resourceGroup')} {(v.get('tags') or {}).get('Environment', '')} {(v.get('tags') or {}).get('env', '')}")
+        nonprod = bool(re.search(r'dev|test|uat|stag|qa|sandbox|poc|demo', env))
+        geo = 'geo' in low(red)
+        rec = ''
+        sav = (0, 0)
+        if not mine and c < 1:
+            rec = 'Vault is empty: delete it, or set locally redundant storage before the first backup.'
+        elif geo and nonprod:
+            rec = 'Non-production data on geo-redundant storage: create a locally redundant vault, re-protect and retire this one (about half the storage price).'
+            sav = (round(c * .21, 2), round(c * .43, 2))
+        elif geo:
+            rec = 'Keep geo-redundant storage for critical data only; review retention and move old points to the archive tier.'
+            sav = (round(c * .10, 2), round(c * .25, 2)) if c else (0, 0)
+        elif not red:
+            rec = 'Redundancy not readable from inventory: check the vault storage setting in the portal.'
+        else:
+            rec = 'Storage is not geo-redundant. Review retention and the archive tier.'
+        rows.append({'name': v.get('name'), 'region': v.get('location'), 'redundancy': red or 'unknown', 'items': len(mine), 'types': ', '.join(f'{n} {k}' for k, n in sorted(by.items(), key=lambda kv: -kv[1])[:4]),
+                     'policies': ', '.join(pols[:3]), 'failed': failed, 'cost': c, 'nonprod': nonprod, 'rec': rec, 'cons': sav[0], 'opt': sav[1]})
+    prot = len(ev.get('backup') or [])
+    vms = [v for v in inv if low(v.get('type')) == 'microsoft.compute/virtualmachines']
+    unprot = [v['name'] for v in vms if low(v['id']) not in (ev.get('backup') or set())]
+    rows.sort(key=lambda r: -r['cost'])
+    return {'rows': rows[:60], 'vaults': len(vaults), 'protected': prot, 'vms': len(vms), 'unprotected_vms': len(unprot), 'unprotected_names': unprot[:8], 'failed': sum(r['failed'] for r in rows),
+            'cost': round(sum(r['cost'] for r in rows), 2), 'cons': round(sum(r['cons'] for r in rows), 2), 'opt': round(sum(r['opt'] for r in rows), 2)}
+
+
 def downtime_plan(ops):
     out = []
     for o in ops:
@@ -257,6 +336,15 @@ def downtime_plan(ops):
 def build(inv, ev, res):
     spend = res['summary'].get('cost_30d') or 0
     ops = opportunities(res, spend)
+    bk = backup_detail(inv, ev)
+    if bk['opt'] > 0:
+        ops = [o for o in ops if o['lever'] != 'backup']
+        ops.append({'lever': 'backup', 'area': 'Backup vault redundancy & retention', 'title': f"{sum(1 for r in bk['rows'] if r['opt'])} vault(s) can reduce backup storage cost", 'effort': 'Low', 'phase': 1, 'downtime': 'None', 'window': False,
+                    'action': 'Use locally redundant vaults for non-production, keep geo-redundant only for critical data, trim retention and use the archive tier. Redundancy cannot be changed on a vault with protected items, so create a new vault and re-protect.',
+                    'opt': bk['opt'], 'cons': bk['cons'], 'count': sum(1 for r in bk['rows'] if r['opt']), 'basis': f"Vault backup spend is {money_(bk['cost'])} per 30 days.", 'items': [r['name'] for r in bk['rows'] if r['opt']][:6]})
+        ops.sort(key=lambda o: -o['opt'])
+        for i, o in enumerate(ops, 1):
+            o['id'] = f'OPP-{i:02d}'
     S = summarise(ops, spend)
-    return {'has_cost': bool(spend), 'ops': ops, 'sum': S, 'phases': phases(ops), 'categories': categories(res), 'top_meters': top_meters(res), 'trend': trend(res), 'reserved': reserved(res),
+    return {'has_cost': bool(spend), 'ops': ops, 'sum': S, 'phases': phases(ops), 'categories': categories(res), 'top_meters': top_meters(res), 'trend': trend(res), 'reserved': reserved(res, inv, ev), 'backup': backup_detail(inv, ev),
             'apps': app_services(inv, ev), 'cleanup': cleanup(res), 'downtime': downtime_plan(ops), 'currency': res['summary'].get('currency', 'USD')}
