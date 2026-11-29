@@ -58,3 +58,11 @@ def test_browser_start_stores_history(monkeypatch):
     monkeypatch.setattr(F, '_run_browser', lambda run: None)
     r = F.browser_start('mem-user', {'task': 'go on', 'authorised': True, 'history': [{'role': 'user', 'text': 'earlier ask'}]})
     assert 'earlier ask' in F.RUNS[r['id']]['input']
+
+def test_live_view_taken_from_tool_output_and_old_links_stripped():
+    class Ev:
+        def model_dump_json(self):
+            return '{"item":{"output":"{\\"liveViewUrl\\":\\"https://live.playwright.microsoft.com/#lv=1.H4sIAAA-x_y\\"}"}}'
+    assert F.find_live(Ev()) == 'https://live.playwright.microsoft.com/#lv=1.H4sIAAA-x_y'
+    t = F.build_input('go', [{'role': 'assistant', 'text': 'open https://live.playwright.microsoft.com/#lv=1.old now'}], [])
+    assert 'lv=1.old' not in t and 'expired' in t
