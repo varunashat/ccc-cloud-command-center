@@ -48,6 +48,7 @@ class Ctx:
                          ('ca', 'Conditional Access', 'The policies that decide who can sign in and from what'), ('priv', 'Privileged Access', 'Who holds administrator roles, directly or through groups'),
                          ('apps', 'Applications & Workload Identities', 'App secrets, ownership, permissions and tenant-wide consent'), ('dev', 'Devices', 'Compliance, encryption and stale devices'),
                          ('data', 'Data, Email & Monitoring', 'Sharing, mail authentication, audit logs and alerts'), ('lic', 'Licensing & Adoption', 'What is paid for, assigned and used'),
+                         ('cop', 'Copilot & Cowork Readiness', 'Licences, identity protection, oversharing and governance before and during rollout'), ('dsec', 'Data Security & Governance', 'Purview, Secure Score data actions, identity governance and incidents'),
                          ('subs', 'Subsidiary View', 'The same facts split by subsidiary'), ('gaps', 'Priority Gaps in Detail', 'Every gap with evidence, impact and fix'),
                          ('road', '30 / 60 / 90-Day Remediation Plan', 'Order of work, owners to be assigned'), ('na', 'What Could Not Be Assessed', 'Reasons, what is needed and the fallback'),
                          ('tests', 'Practical Validation', 'The three-check scenario'), ('evid', 'Evidence Pack', 'Answers to common insurer and audit questions, each tied to evidence'), ('reg', 'Control Register', 'All controls with result and evidence type'), ('basis', 'Basis of Assessment & Next Steps', 'Limits and approvals')]
@@ -456,6 +457,42 @@ def ch_lic(S, c):
     S.append(PageBreak())
 
 
+def ch_cop(S, c):
+    h1(S, c.n('cop'), 'Copilot & Cowork Readiness', 'Copilot and Cowork act with the permissions of each signed-in user, so readiness is about who holds the licence, how they sign in and what they can already reach.')
+    cs = [s for s in c.items('skus') if (s.get('part') or '').lower().startswith('microsoft_365_copilot')]
+    if cs:
+        S.append(table([['Copilot subscription', 'Purchased', 'Assigned', 'Unassigned']] + [[E(s['part']), f"{s['purchased']:,}", f"{s['consumed']:,}", f"{s['purchased'] - s['consumed']:,}"] for s in cs], [FW * .46, FW * .18, FW * .18, FW * .18], align_right=(1, 2, 3)))
+    else:
+        S.append(Paragraph('No Microsoft 365 Copilot subscription was found. The checks below that depend on a Copilot licence show as not applicable until one is purchased; the readiness items still apply to a planned rollout.', BODY))
+    S.append(Paragraph('Findings', H2))
+    t = finding_rows(c, ['COP-02', 'COP-03', 'COP-04', 'COP-05', 'COP-06', 'COP-07', 'COP-08', 'QST-10', 'QST-11', 'QST-12', 'QST-13', 'COP-01', 'PPL-01'])
+    if t:
+        S.append(t)
+    callout(S, 'How Cowork is governed:', 'Cowork needs a Microsoft 365 Copilot licence and is billed by usage (Copilot Credits) under spending policies set in the Microsoft 365 admin centre by a Global or Billing administrator. Plugins, model families (including preview models) and browser use are admin settings. These settings are not readable with read-only roles, so they are captured as customer statements or screenshots and shown as not assessed until evidence is supplied.', color=BLUE, bg=R.TILE_GREEN)
+    S.append(PageBreak())
+
+
+def ch_dsec(S, c):
+    h1(S, c.n('dsec'), 'Data Security & Governance', 'What Purview, Secure Score, identity governance and Defender can show with read-only roles, and what needs an export.')
+    S.append(Paragraph('Data security (Purview)', H2))
+    t = finding_rows(c, ['DSC-01', 'DSC-02', 'DSC-03', 'DSC-04', 'DSC-05', 'DSC-06', 'DSC-07', 'COL-02', 'QST-04'])
+    if t:
+        S.append(t)
+    S.append(Paragraph('Governance and policy', H2))
+    t = finding_rows(c, ['GOV-01', 'GOV-02', 'GOV-03', 'GOV-04', 'GOV-05', 'QST-02', 'QST-03', 'QST-05'])
+    if t:
+        S.append(t)
+    S.append(Paragraph('Detection and response', H2))
+    t = finding_rows(c, ['OBS-04', 'OBS-05', 'OBS-02', 'OBS-03'])
+    if t:
+        S.append(t)
+    S.append(Paragraph('Licensing hygiene', H2))
+    t = finding_rows(c, ['LIC-05', 'LIC-06', 'LIC-07'])
+    if t:
+        S.append(t)
+    S.append(PageBreak())
+
+
 def ch_subs(S, c):
     h1(S, c.n('subs'), 'Subsidiary View', 'Built from the company name on each user. Nothing is inferred from a name or a domain; users without a company name appear as unattributed.')
     if not c.subs:
@@ -570,7 +607,7 @@ def ch_basis(S, c):
     callout(S, 'Our ask:', 'Nominate an owner for each High-severity gap so remediation can start this month, and authorise the practical tests.')
 
 
-FNS = {'summary': ch_summary, 'method': ch_method, 'cover': ch_cover, 'identity': ch_identity, 'ca': ch_ca, 'priv': ch_priv, 'apps': ch_apps, 'dev': ch_dev, 'data': ch_data, 'lic': ch_lic, 'subs': ch_subs, 'gaps': ch_gaps,
+FNS = {'summary': ch_summary, 'method': ch_method, 'cover': ch_cover, 'identity': ch_identity, 'ca': ch_ca, 'priv': ch_priv, 'apps': ch_apps, 'dev': ch_dev, 'data': ch_data, 'lic': ch_lic, 'cop': ch_cop, 'dsec': ch_dsec, 'subs': ch_subs, 'gaps': ch_gaps,
        'road': ch_road, 'frame': ch_frame, 'evid': ch_evid, 'na': ch_na, 'tests': ch_tests, 'reg': ch_reg, 'basis': ch_basis}
 
 

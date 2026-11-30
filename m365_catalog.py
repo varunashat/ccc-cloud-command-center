@@ -11,7 +11,8 @@ MDO = 'https://learn.microsoft.com/en-us/defender-office-365/configuration-analy
 DOMAINS = {
     'A': 'Organisation', 'B': 'Identity', 'C': 'Conditional Access', 'D': 'Privileges and lifecycle', 'E': 'Enterprise applications and effective access',
     'F': 'Workload identities', 'G': 'Devices', 'H': 'Email', 'I': 'Collaboration and data', 'J': 'Hybrid identity', 'K': 'Power Platform and AI',
-    'L': 'Observability and SecOps', 'M': 'Resilience', 'N': 'Licensing and adoption', 'O': 'Practical validation'}
+    'L': 'Observability and SecOps', 'M': 'Resilience', 'N': 'Licensing and adoption', 'O': 'Practical validation',
+    'P': 'Copilot and Cowork', 'Q': 'Data security and Purview', 'R': 'Governance and policy'}
 
 # Graph endpoints used by collectors, with their documented least-privileged scopes. verified=True means checked on the Learn page named in `doc`.
 ENDPOINTS = {
@@ -46,6 +47,13 @@ ENDPOINTS = {
     'alerts': dict(path='/v1.0/security/alerts_v2?$top=100', scopes=['SecurityAlert.Read.All'], roles=['Security Reader', 'Security Administrator', 'Global Reader'], consent=True, licence='Defender XDR or Defender for Office 365 / Endpoint / Identity / Cloud Apps for alerts to exist',
                    verified=True, doc=LEARN + 'security-list-alerts_v2'),
     'groups': dict(path='/v1.0/groups/{id}/transitiveMembers', scopes=['GroupMember.Read.All'], roles=['Directory Readers', 'Global Reader'], consent=True, licence='None', verified=True, doc=LEARN + 'group-list-transitivemembers'),
+    'ss_profiles': dict(path='/v1.0/security/secureScoreControlProfiles', scopes=['SecurityEvents.Read.All'], roles=['Security Reader', 'Global Reader (the API page lists no Entra role; permission only)'], consent=True, licence='None', verified=True, doc=LEARN + 'security-list-securescorecontrolprofiles'),
+    'incidents': dict(path='/v1.0/security/incidents', scopes=['SecurityIncident.Read.All'], roles=['Security Reader', 'Global Reader'], consent=True, licence='Defender XDR workloads for incidents to exist', verified=False, doc=LEARN + 'security-list-incidents'),
+    'mdi': dict(path='/v1.0/security/identities/sensors', scopes=['SecurityIdentitiesSensors.Read.All'], roles=['Security Reader (assumed; the API page lists no Entra role)'], consent=True, licence='Defender for Identity', verified=True, doc=LEARN + 'security-identitycontainer-list-sensors'),
+    'ent_pkgs': dict(path='/v1.0/identityGovernance/entitlementManagement/accessPackages', scopes=['EntitlementManagement.Read.All'], roles=['Security Reader', 'Global Reader', 'Catalog reader'], consent=True, licence='Entra ID Governance (not stated on the API page)', verified=True, doc=LEARN + 'entitlementmanagement-list-accesspackages'),
+    'lifecycle': dict(path='/v1.0/identityGovernance/lifecycleWorkflows/workflows', scopes=['LifecycleWorkflows-Workflow.ReadBasic.All'], roles=['Global Reader', 'Lifecycle Workflows Administrator'], consent=True, licence='Entra ID Governance', verified=True, doc=LEARN + 'identitygovernance-lifecycleworkflowscontainer-list-workflows'),
+    'agreements': dict(path='/v1.0/identityGovernance/termsOfUse/agreements', scopes=['Agreement.Read.All'], roles=['Security Reader', 'Global Reader'], consent=True, licence='Entra ID P1', verified=False, doc=LEARN + 'termsofusecontainer-list-agreements'),
+    'ediscovery': dict(path='/v1.0/security/cases/ediscoveryCases', scopes=['eDiscovery.Read.All'], roles=['eDiscovery Administrator', 'Compliance Administrator (Global Reader and Security Reader are not listed on the API page and may be denied)'], consent=True, licence='Purview eDiscovery', verified=True, doc=LEARN + 'security-casesroot-list-ediscoverycases'),
     'dns': dict(path='DNS-over-HTTPS TXT lookup of each verified domain (public data, no tenant access)', scopes=[], roles=[], consent=False, licence='None', verified=True, doc='https://learn.microsoft.com/en-us/defender-office-365/email-authentication-about'),
 }
 
@@ -174,6 +182,66 @@ CONTROLS = [
     # O practical validation
     _c('VAL-01', 'O', 'Authorised practical tests (MFA, unmanaged device, data protection, alert, recovery)', 'Test plan agreed, executed under authorisation, evidence stored, retested', None, 'implemented', 'tests',
        limits='Tests are run by people. Nothing is exploited and nothing is changed automatically. A read-only scan is not a penetration test.', fallback='Specialist findings are accepted in a separate evidence workflow.', sev='Medium', collector='manual'),
+]
+
+def _q(cid, dom, title, expected):
+    return _c(cid, dom, title, expected, None, 'implemented', 'statement', collector='statement', sev='Medium', guidance=ZT, limits=CS, fallback='Provide the document, a screenshot of the admin centre setting, or a walk-through as evidence.')
+
+
+CS = 'Customer-stated: the answer is recorded by a person and is not verified from the tenant. It is shown with evidence type customer stated.'
+CPL = 'https://learn.microsoft.com/en-us/microsoft-365/copilot/cowork/cowork-admin-governance'
+OVS = 'https://learn.microsoft.com/en-us/copilot/microsoft-365/microsoft-365-copilot-blueprint-oversharing'
+_PL = 'Not readable through Microsoft Graph v1.0 with read-only roles; shown as not assessed.'
+CONTROLS += [
+    # P Copilot and Cowork
+    _c('COP-02', 'P', 'Copilot licences: assignment, utilisation and hygiene', 'Licences are assigned to enabled member users who sign in; unassigned and orphaned licences are minimal', 'skus', 'implemented', 'cop_licences', guidance=CPL, collector='skus', sev='Medium',
+       limits='The Copilot SKU is recognised by part number (Microsoft_365_Copilot...). Cowork needs a Copilot licence (Microsoft) so this is also the Cowork eligibility count. Prompt-level usage needs the usage reports, see COP-08.', fallback='Microsoft 365 admin centre Copilot usage report.'),
+    _c('COP-03', 'P', 'Copilot-licensed users are protected by multi-factor authentication', 'Every enabled Copilot-licensed user is registered for MFA', 'skus', 'implemented', 'cop_mfa', guidance=CPL, collector='skus', sev='High', licence='Entra ID',
+       limits='Registration, not enforcement. Copilot and Cowork act with the signed-in user\'s permissions, so a compromised account exposes everything that user can reach.', fallback='Authentication methods activity report.'),
+    _c('COP-04', 'P', 'Copilot-licensed users hold a sensitivity-label capable licence', 'Copilot users are covered by a licence that includes information protection (labels)', 'skus', 'implemented', 'cop_labels_licence', guidance=OVS, collector='skus', sev='Medium',
+       limits='Indicative from service plan names only (MIP_S_CLP1, MIP_S_CLP2). It shows entitlement, not that labels are published or applied (see DSC-01).', fallback='Purview portal: sensitivity labels and label policies.'),
+    _c('COP-05', 'P', 'SharePoint oversharing and site access governance (SharePoint Advanced Management)', 'Overshared, ownerless and inactive sites are found and remediated before Copilot is widely licensed', None, 'planned', None, guidance=OVS,
+       limits=_PL + ' The data lives in the SharePoint admin centre (data access governance reports) and is included with a Copilot licence.', fallback='SharePoint admin centre: Reports > Data access governance; export the site permission state report.', sev='High'),
+    _c('COP-06', 'P', 'Purview DSPM for AI data risk assessment', 'A data risk assessment has been run and open oversharing findings are tracked', None, 'planned', None, guidance=OVS,
+       limits=_PL, fallback='Purview portal: Data Security Posture Management for AI > Data risk assessments; export the result.', sev='High'),
+    _c('COP-07', 'P', 'Copilot Cowork tenant settings: plugins, models, browser use and spending policy', 'Plugins are admin-approved, models and browser use are decided, a Copilot Credits spending policy exists', None, 'planned', None, guidance=CPL,
+       limits='These are Microsoft 365 admin centre settings (Copilot settings, Copilot Credits spending policies); no read API is used in this release. Customer statements QST-10 and QST-11 capture the answers.', fallback='Admin centre screenshots of Copilot settings, Cowork plugin list and spending policy.', sev='Medium'),
+    _c('COP-08', 'P', 'Copilot and Cowork adoption and usage', 'Active use is measured against licences held', None, 'planned', None, guidance=CPL,
+       limits='The Copilot usage report endpoints are not in the v1.0 API in this tool, which is restricted to v1.0 and read-only.', fallback='Admin centre Copilot usage report or the Copilot Dashboard in Viva Insights.', sev='Low'),
+    _q('QST-10', 'P', 'Copilot Credits spending policy and budget owner are defined for Cowork', 'A default spending policy is active, with a named owner reviewing usage and spend'),
+    _q('QST-11', 'P', 'Cowork plugins, connectors, model families and browser use are decided by an administrator', 'Plugins are deployed or restricted by group, the model families and preview models are decided, and browser use is decided'),
+    _q('QST-12', 'P', 'Oversharing remediation has been done before Copilot rollout', 'Site access reviews, restricted access and a data risk assessment have been run and findings tracked'),
+    _q('QST-13', 'P', 'Copilot interactions are audited and retained, and Copilot data loss prevention is in place', 'Audit and retention policies cover Copilot interactions; DLP for Copilot protects labelled content'),
+    # Q data security
+    _c('DSC-01', 'Q', 'Sensitivity labels published and applied', 'Labels exist, are published to users and applied (manual and automatic) to sensitive content', None, 'planned', None, guidance=OVS, limits=_PL, fallback='Purview portal: Information Protection > Sensitivity labels and label policies; export.', sev='High'),
+    _c('DSC-02', 'Q', 'Data loss prevention policies and Copilot DLP', 'DLP policies cover Exchange, SharePoint, OneDrive, Teams, endpoints and Copilot', None, 'planned', None, guidance=OVS, limits=_PL, fallback='Purview portal: Data loss prevention > Policies; export or Security and Compliance PowerShell report.', sev='High'),
+    _c('DSC-03', 'Q', 'Retention labels, retention policies and records management', 'Retention meets the customer obligations and covers Copilot and Teams data', None, 'planned', None, guidance=OVS, limits='Retention label endpoints exist under the security API but were not confirmed on Learn in this release.', fallback='Purview portal: Data lifecycle management and Records management; export.', sev='Medium'),
+    _c('DSC-04', 'Q', 'eDiscovery cases and legal holds', 'Cases are owned, current and closed when finished so holds are released', 'ediscovery', 'implemented', 'ediscovery_cases', guidance=ZT, sev='Low',
+       limits='Needs Purview eDiscovery roles. Global Reader and Security Reader are not listed on the API page, so this may be denied; it is then shown as not assessed.', fallback='Purview portal: eDiscovery > Cases.'),
+    _c('DSC-05', 'Q', 'Microsoft Secure Score: data protection actions', 'Data-category improvement actions are completed or accepted', 'securescore', 'implemented', 'ss_data', guidance=SS, collector='securescore', sev='Medium',
+       limits='Uses the per-tenant control scores of the latest Secure Score joined with the control profiles. Secure Score is shown separately and is not blended with this assessment.', fallback='Defender portal: Secure Score > Recommended actions, filter category Data.'),
+    _c('DSC-06', 'Q', 'Insider risk, communication compliance and information barriers', 'Policies match the customer risk model', None, 'planned', None, guidance=ZT, limits=_PL, fallback='Purview portal export of policies.', sev='Low'),
+    _c('DSC-07', 'Q', 'Purview audit: Copilot, file, sharing and mailbox events', 'Auditing is on, retained for the needed period, and Copilot interactions are captured', None, 'planned', None, guidance=ZT, limits='Audit log query is an asynchronous search job (a write) and is excluded in this read-only release.', fallback='Purview portal audit search export.', sev='Medium'),
+    # R governance and policy
+    _c('GOV-01', 'R', 'Entitlement management: access packages for governed access', 'Access to groups, apps and sites is requested through access packages with approval and expiry', 'ent_pkgs', 'implemented', 'ent_pkgs', guidance=ZT, sev='Medium',
+       limits='Shows whether access packages exist, not whether each is well designed.', fallback='Entra admin centre: Identity governance > Entitlement management.'),
+    _c('GOV-02', 'R', 'Lifecycle workflows for joiners, movers and leavers', 'Joiner, mover and leaver workflows exist and are enabled', 'lifecycle', 'implemented', 'lifecycle', guidance=ZT, sev='Medium',
+       limits='Workflow presence only; execution results are not read.', fallback='Entra admin centre: Identity governance > Lifecycle workflows. Customer statement QST-03 covers the process.'),
+    _c('GOV-03', 'R', 'Terms of use agreements', 'Terms of use exist and are enforced by Conditional Access for guests and sensitive apps', 'agreements', 'implemented', 'terms_of_use', guidance=ZT, sev='Low',
+       limits='Agreement presence only. Whether Conditional Access requires them is judged from the CA policies where available.', fallback='Entra admin centre: Conditional Access > Terms of use.'),
+    _c('GOV-04', 'R', 'Attack simulation and security awareness training', 'Phishing simulations and training run on a schedule', None, 'planned', None, guidance=MDO, limits='Attack simulation endpoints were not confirmed on Learn in this release.', fallback='Defender portal: Email and collaboration > Attack simulation training.', sev='Low'),
+    _c('GOV-05', 'R', 'Policy documents: acceptable use, AI use, data handling', 'An AI acceptable-use policy and data handling policy exist and users have accepted them', None, 'planned', None, guidance=ZT, limits='Documents are not in the tenant APIs.', fallback='Customer statement QST-02 and QST-13.', sev='Low'),
+    # L / N additions
+    _c('OBS-04', 'L', 'Defender incidents: open, severe and ageing', 'No high-severity incident is left open for more than 30 days', 'incidents', 'implemented', 'incident_posture', guidance=ZT, sev='High',
+       limits='Reads up to 500 recent incidents. Needs Defender XDR to be in use.', fallback='Defender portal: Incidents and alerts.'),
+    _c('OBS-05', 'L', 'Defender for Identity sensors are healthy', 'Every Defender for Identity sensor reports healthy', 'mdi', 'implemented', 'mdi_sensors', guidance=ZT, sev='Medium',
+       limits='Applies to tenants with on-premises Active Directory. No sensors returned means not deployed or not licensed.', fallback='Defender portal: Settings > Identities > Sensors.'),
+    _c('LIC-05', 'N', 'Subscriptions in warning or suspended state', 'No subscription has units in warning or suspended state', 'skus', 'implemented', 'lic_expiry', guidance=ZT, sev='Medium',
+       limits='Shows units in warning or suspended state only. Renewal dates are not exposed by this API.', fallback='Microsoft 365 admin centre: Billing > Your products.'),
+    _c('LIC-06', 'N', 'Licences held by disabled accounts', 'Disabled accounts hold no licences', 'users', 'implemented', 'lic_disabled', guidance=ZT, sev='Medium',
+       limits='A disabled account can be a legitimate shared mailbox on a licence; review each.', fallback='Entra admin centre licence report.'),
+    _c('LIC-07', 'N', 'Licence assignment method and cost allocation by subsidiary', 'Licences are group-assigned and cost can be split by subsidiary', None, 'planned', None, guidance=ZT,
+       limits='Group-based assignment state and per-subsidiary cost need data not collected in this release. Prices are not in the API.', fallback='Customer supplies the price list and group-to-subsidiary mapping.', sev='Low'),
 ]
 import m365_meta as _meta
 for _c_ in CONTROLS:

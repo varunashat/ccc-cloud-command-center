@@ -390,6 +390,112 @@ def r_tests(f, ref):
     return R('not_assessed', 'No test has been run. Use the Practical validation tab to record an authorised test and its evidence.', ev='tested')
 
 
+# ---- Copilot, Cowork, data security, governance and licensing (added 2026-11-30)
+def _copilot_skus(f):
+    return {x['sku']: x for x in _items(f, 'skus') if (x.get('part') or '').lower().startswith('microsoft_365_copilot') and x['status'] == 'Enabled'}
+
+
+def r_cop_licences(f, ref):
+    cs = _copilot_skus(f)
+    if not cs:
+        return R('not_applicable', 'No Microsoft 365 Copilot subscription was found in this tenant, so Copilot and Cowork are not yet licensed. Cowork requires a Copilot licence.')
+    bought = sum(x['purchased'] for x in cs.values())
+    held = [u for u in _items(f, 'users') if set(u['skus']) & set(cs)]
+    bad = [u['upn'] + (' (disabled)' if not u['enabled'] else ' (guest)' if u['type'] == 'Guest' else ' (no sign-in %d days)' % STALE_DAYS)
+           for u in held if (not u['enabled']) or u['type'] == 'Guest' or (u['enabled'] and (_age(u['last_any'], ref) or 9999) > STALE_DAYS)] if f.get('users', {}).get('data', {}).get('sign_in_activity') else \
+        [u['upn'] + (' (disabled)' if not u['enabled'] else ' (guest)') for u in held if (not u['enabled']) or u['type'] == 'Guest']
+    unassigned = bought - sum(x['consumed'] for x in cs.values())
+    gap = bad or (bought and unassigned / bought > 0.1)
+    return R('gap' if gap else 'passed', f'{bought} Copilot licences purchased, {bought - unassigned} assigned ({len(held)} users found), {unassigned} unassigned; {len(bad)} licences sit with disabled, guest or inactive accounts.', ev='activity',
+             num=bought - unassigned, den=bought, items=bad, impact='Paid Copilot licences not producing value, or held by accounts that should not have them.', rec='Reclaim from leavers and inactive users; assign to the pilot group before buying more.',
+             extra={'eligible_cowork_users': len(held)})
+
+
+def r_cop_mfa(f, ref):
+    cs = _copilot_skus(f)
+    if not cs:
+        return R('not_applicable', 'No Copilot subscription found.')
+    mf = {x['id']: x for x in _items(f, 'mfa')}
+    held = [u for u in _items(f, 'users') if u['enabled'] and set(u['skus']) & set(cs)]
+    un = [u['upn'] for u in held if not (mf.get(u['id']) or {}).get('mfa')]
+    return R('passed' if not un else 'gap', f'{len(held) - len(un)} of {len(held)} enabled Copilot-licensed users are registered for MFA.', num=len(held) - len(un), den=len(held), items=un,
+             impact='Copilot and Cowork act with the permissions of the signed-in user; an account taken over exposes everything that user can reach, and Cowork can act on it.', rec='Require MFA for these users first (see CA-02).')
+
+
+def r_cop_labels_licence(f, ref):
+    cs = _copilot_skus(f)
+    if not cs:
+        return R('not_applicable', 'No Copilot subscription found.')
+    sk = {x['sku']: x for x in _items(f, 'skus')}
+    held = [u for u in _items(f, 'users') if u['enabled'] and set(u['skus']) & set(cs)]
+    no = [u['upn'] for u in held if not any(p in ('MIP_S_CLP1', 'MIP_S_CLP2') for i in u['skus'] if i in sk for p in sk[i]['plans'])]
+    return R('passed' if not no else 'gap', f'{len(held) - len(no)} of {len(held)} Copilot-licensed users hold a plan that includes sensitivity labels (indicative, by service plan name).', num=len(held) - len(no), den=len(held), items=no,
+             impact='Labels are the main control that stops Copilot surfacing sensitive content; users without the entitlement cannot be covered.', rec='Add an information protection capable licence, then publish labels (see DSC-01).')
+
+
+def r_ediscovery_cases(f, ref):
+    it = _items(f, 'ediscovery')
+    old = [x['name'] for x in it if (x.get('status') or '').lower() not in ('closed', 'closing') and (_age(x.get('modified') or x.get('created'), ref) or 0) > 180]
+    return R('passed' if not old else 'gap', f'{len(it)} eDiscovery cases; {len(old)} open for more than 180 without change.', ev='configuration', items=old, impact='Open cases can keep legal holds that block deletion.', rec='Close finished cases and release holds.')
+
+
+def r_ss_data(f, ref):
+    prof = {x['id']: x for x in _items(f, 'ss_profiles')}
+    cs = [c for c in ((f.get('securescore') or {}).get('data') or {}).get('controls') or [] if (c.get('category') or '').lower() == 'data']
+    if not cs:
+        return R('not_assessed', 'The latest Secure Score returned no per-control scores in the Data category.')
+    gaps = []
+    for c in cs:
+        mx = (prof.get(c['name']) or {}).get('max')
+        if mx and c['score'] is not None and c['score'] < mx:
+            gaps.append(f"{(prof.get(c['name']) or {}).get('title') or c['name']}: {c['score']} of {mx}")
+    return R('passed' if not gaps else 'gap', f'{len(cs) - len(gaps)} of {len(cs)} Data-category Secure Score actions are at full points.', num=len(cs) - len(gaps), den=len(cs), items=gaps,
+             impact='Microsoft recommended data protection actions are open.', rec='Work through the actions in the Defender portal, highest rank first. Secure Score stays separate from this assessment.')
+
+
+def r_ent_pkgs(f, ref):
+    n = len(_items(f, 'ent_pkgs'))
+    return R('passed' if n else 'gap', f'{n} access packages defined.', items=[x['name'] for x in _items(f, 'ent_pkgs')], impact='Without access packages, access to groups and apps is granted ad hoc with no expiry or approval.', rec='Pilot an access package for one application or external partner group.')
+
+
+def r_lifecycle(f, ref):
+    it = _items(f, 'lifecycle')
+    en = {x['category'] for x in it if x['enabled']}
+    miss = [c for c in ('joiner', 'mover', 'leaver') if c not in en]
+    return R('passed' if not miss else 'gap', f'{len(it)} workflows; enabled categories: {", ".join(sorted(en)) or "none"}. Missing: {", ".join(miss) or "none"}.', items=miss,
+             impact='Leavers keep access and joiners wait for access when the process is manual.', rec='Create at least a leaver workflow, then joiner and mover.')
+
+
+def r_terms_of_use(f, ref):
+    n = len(_items(f, 'agreements'))
+    return R('passed' if n else 'gap', f'{n} terms of use agreements defined.', items=[x['name'] for x in _items(f, 'agreements')], impact='Guests and users are not asked to accept conditions before access.', rec='Create terms of use for guests and require them in Conditional Access.')
+
+
+def r_incident_posture(f, ref):
+    it = _items(f, 'incidents')
+    op = [x for x in it if (x.get('status') or '').lower() in ('active', 'new', 'inprogress', 'redirected')]
+    old = [f"{x['name']} ({x['severity']}, {_age(x['created'], ref)} days)" for x in op if (x.get('severity') or '').lower() == 'high' and (_age(x['created'], ref) or 0) > 30]
+    return R('passed' if not old else 'gap', f'{len(it)} recent incidents read; {len(op)} open; {len(old)} high-severity open for more than 30 days.', ev='activity', items=old, impact='Severe incidents without an owner or closure.', rec='Assign every open high incident and agree a response time (see QST-06).')
+
+
+def r_mdi_sensors(f, ref):
+    it = _items(f, 'mdi')
+    if not it:
+        return R('not_applicable', 'No Defender for Identity sensors returned (not deployed, not licensed, or no on-premises Active Directory).')
+    bad = [f"{x['name']}: {x['health']}" for x in it if (x.get('health') or '').lower() != 'healthy']
+    return R('passed' if not bad else 'gap', f'{len(it) - len(bad)} of {len(it)} sensors report healthy.', num=len(it) - len(bad), den=len(it), items=bad, impact='Unhealthy sensors leave domain controllers unmonitored.', rec='Fix sensor health issues in the Defender portal.')
+
+
+def r_lic_expiry(f, ref):
+    s = [x for x in _items(f, 'skus') if x['suspended'] or x['warning']]
+    return R('passed' if not s else 'gap', f'{len(s)} subscriptions have units in warning or suspended state.', items=[f"{x['part']}: {x['warning']} warning, {x['suspended']} suspended" for x in s], impact='Users can lose access when units lapse.', rec='Renew or reassign before the grace period ends.')
+
+
+def r_lic_disabled(f, ref):
+    u = [x['upn'] for x in _items(f, 'users') if not x['enabled'] and x['skus']]
+    return R('passed' if not u else 'gap', f'{len(u)} disabled accounts still hold a licence.', items=u, impact='Paying for licences nobody uses.', rec='Reclaim licences from disabled accounts that are not shared mailboxes.')
+
+
 RULES = {k[2:]: v for k, v in globals().items() if k.startswith('r_') and callable(v)}
 RULES.update({'group_sprawl': r_group_sprawl, 'priv_groups': r_priv_groups, 'email_dns': r_email_dns, 'alert_posture': r_alert_posture, 'baseline_protection': r_baseline, 'risk_policies': r_risk, 'tenant_settings': r_tenant, 'pim_usage': r_pim, 'app_risky_perms': r_app_risky, 'dev_encryption': r_dev_enc,
               'spo_sharing': r_spo, 'hybrid_sync': r_hybrid, 'audit_available': r_audit, 'lic_unused_security': r_lic_security})
@@ -432,6 +538,14 @@ def evaluate(facts, ref=None, tenant='', customer='', answers=None):
             deps = ['users', 'skus']
         if name == 'priv_groups':
             deps = ['role_assign', 'groups']
+        if name in ('cop_licences', 'cop_labels_licence'):
+            deps = ['skus', 'users']
+        if name == 'cop_mfa':
+            deps = ['skus', 'users', 'mfa']
+        if name == 'ss_data':
+            deps = ['securescore', 'ss_profiles']
+        if name == 'lic_disabled':
+            deps = ['users']
         if name == 'legacy_auth':
             deps = ['ca', 'secdef']
         bad = [d for d in deps if (facts.get(d) or {}).get('status') not in ('ok', 'partial')]

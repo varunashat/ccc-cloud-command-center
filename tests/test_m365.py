@@ -53,8 +53,16 @@ def fixture(deny=(), tid=TID, many=False):
         '/v1.0/deviceManagement/managedDevices': {'value': [{'id': 'd1', 'deviceName': 'L1', 'operatingSystem': 'Windows', 'userPrincipalName': 'u1@a.test', 'complianceState': 'compliant', 'isEncrypted': True, 'lastSyncDateTime': NEW},
                                                             {'id': 'd2', 'deviceName': 'L2', 'operatingSystem': 'Windows', 'userPrincipalName': '', 'complianceState': 'noncompliant', 'isEncrypted': False, 'lastSyncDateTime': OLD}]},
         '/v1.0/deviceManagement/deviceCompliancePolicies': {'value': [{'displayName': 'Win', '@odata.type': '#microsoft.graph.windows10CompliancePolicy'}]},
-        '/v1.0/subscribedSkus': {'value': [{'skuId': 's1', 'skuPartNumber': 'SPE_E3', 'prepaidUnits': {'enabled': 100}, 'consumedUnits': 60, 'capabilityStatus': 'Enabled', 'servicePlans': [{'servicePlanName': 'AAD_PREMIUM_P2'}]}]},
-        '/v1.0/security/secureScores': {'value': [{'currentScore': 40, 'maxScore': 100, 'createdDateTime': NEW}]},
+        '/v1.0/subscribedSkus': {'value': [{'skuId': 's1', 'skuPartNumber': 'SPE_E3', 'prepaidUnits': {'enabled': 100}, 'consumedUnits': 60, 'capabilityStatus': 'Enabled', 'servicePlans': [{'servicePlanName': 'AAD_PREMIUM_P2'}]},
+            {'skuId': 'c1', 'skuPartNumber': 'Microsoft_365_Copilot', 'prepaidUnits': {'enabled': 10, 'warning': 1}, 'consumedUnits': 0, 'capabilityStatus': 'Enabled', 'servicePlans': []}]},
+        '/v1.0/security/secureScores': {'value': [{'currentScore': 40, 'maxScore': 100, 'createdDateTime': NEW, 'controlScores': [{'controlName': 'SpoDlp', 'controlCategory': 'Data', 'score': 0}]}]},
+        '/v1.0/security/secureScoreControlProfiles': {'value': [{'id': 'SpoDlp', 'title': 'Use DLP', 'controlCategory': 'Data', 'maxScore': 5, 'rank': 3}]},
+        '/v1.0/security/incidents': {'value': [{'id': 'i1', 'displayName': 'Old high', 'status': 'active', 'severity': 'high', 'createdDateTime': OLD}]},
+        '/v1.0/security/identities/sensors': {'value': []},
+        '/v1.0/identityGovernance/entitlementManagement/accessPackages': {'value': []},
+        '/v1.0/identityGovernance/lifecycleWorkflows/workflows': {'value': [{'id': 'w1', 'displayName': 'Leaver', 'category': 'leaver', 'isEnabled': True}]},
+        '/v1.0/identityGovernance/termsOfUse/agreements': {'value': []},
+        '/v1.0/security/cases/ediscoveryCases': {'value': [{'id': 'e1', 'displayName': 'Old case', 'status': 'active', 'createdDateTime': OLD}]},
         '/v1.0/auditLogs/directoryAudits': {'value': [{'id': '1'}]}, '/v1.0/auditLogs/signIns': {'value': [{'id': '1'}]},
         '/v1.0/admin/sharepoint/settings': {'sharingCapability': 'externalUserAndGuestSharing'}}
     calls = []
@@ -388,6 +396,18 @@ class Service(unittest.TestCase):
         self.assertEqual(wb['Summary']['B9'].value, r['summary']['total']['assessed'])            # report matches the stored run
         self.assertTrue(svc.export_pdf(cid, rid).startswith(b'%PDF'))
 
+    def test_copilot_and_governance_controls_in_a_run(self):
+        cid, rid = self._run(fixture())
+        by = {c['control_id']: c for c in st.get_run(cid, rid)['checks']}
+        self.assertEqual(by['COP-02']['result'], 'gap')           # Copilot licences purchased, none assigned
+        self.assertEqual(by['GOV-01']['result'], 'gap')           # no access packages
+        self.assertEqual(by['GOV-02']['result'], 'gap')           # only a leaver workflow
+        self.assertEqual(by['OBS-04']['result'], 'gap')           # old open high incident
+        self.assertEqual(by['OBS-05']['result'], 'not_applicable')
+        self.assertEqual(by['DSC-05']['result'], 'gap')
+        self.assertEqual(by['DSC-01']['result'], 'not_assessed')  # planned, never a pass
+        self.assertEqual(by['COP-05']['result'], 'not_assessed')
+
     def test_wrong_tenant_rejected(self):
         cid, rid = self._run(fixture(), bound='99999999-0000-0000-0000-000000000000')
         r = st.get_run(cid, rid)
@@ -586,3 +606,54 @@ class Directories(unittest.TestCase):
         self.assertFalse(r2[0]['new'])
         c = st.get(r[0]['id'])
         self.assertEqual((c['option'], c['tenant_id'], c['status']), ('A', t1, 'assessor_signin'))
+
+
+class CopilotGovernanceTests(unittest.TestCase):
+    """Controls added for Copilot / Cowork, data security, governance and licensing."""
+
+    def test_catalogue_has_new_domains_and_planned_items_are_not_assessed(self):
+        self.assertTrue({'P', 'Q', 'R'} <= set(cat.DOMAINS))
+        for cid in ('COP-05', 'COP-06', 'COP-07', 'DSC-01', 'DSC-02', 'DSC-03'):
+            self.assertEqual(cat.BY_ID[cid]['status'], 'planned')
+            self.assertTrue(cat.BY_ID[cid]['fallback'])
+        for cid in ('DSC-04', 'GOV-01', 'GOV-02', 'OBS-05', 'ss_profiles'):
+            if cid in cat.BY_ID:
+                self.assertTrue(cat.BY_ID[cid]['scopes'])
+
+    def test_rules_on_synthetic_facts(self):
+        import m365_rules as rl
+        import datetime as dt
+        ref = dt.datetime(2026, 11, 30, tzinfo=dt.timezone.utc)
+        f = {'skus': {'status': 'ok', 'data': {'items': [{'sku': 'c', 'part': 'Microsoft_365_Copilot', 'purchased': 10, 'consumed': 5, 'suspended': 0, 'warning': 1, 'status': 'Enabled', 'plans': []}]}},
+             'users': {'status': 'ok', 'data': {'sign_in_activity': True, 'items': [{'id': 'u1', 'upn': 'a@x', 'type': 'Member', 'enabled': False, 'skus': ['c'], 'last_any': None},
+                                                                                   {'id': 'u2', 'upn': 'b@x', 'type': 'Member', 'enabled': True, 'skus': ['c'], 'last_any': '2026-11-20T00:00:00Z'}]}},
+             'mfa': {'status': 'ok', 'data': {'items': [{'id': 'u2', 'mfa': False}]}}}
+        r = rl.r_cop_licences(f, ref)
+        self.assertEqual(r['result'], 'gap')
+        self.assertIn('a@x (disabled)', r['items'])
+        self.assertEqual(rl.r_cop_mfa(f, ref)['items'], ['b@x'])
+        self.assertEqual(rl.r_lic_expiry(f, ref)['result'], 'gap')
+        self.assertEqual(rl.r_lic_disabled(f, ref)['items'], ['a@x'])
+        self.assertEqual(rl.r_cop_licences({'skus': {'data': {'items': []}}, 'users': {'data': {'items': []}}}, ref)['result'], 'not_applicable')
+        self.assertEqual(rl.r_mdi_sensors({'mdi': {'data': {'items': []}}}, ref)['result'], 'not_applicable')
+        self.assertEqual(rl.r_lifecycle({'lifecycle': {'data': {'items': []}}}, ref)['result'], 'gap')
+        self.assertEqual(rl.r_ss_data({'securescore': {'data': {'controls': []}}, 'ss_profiles': {'data': {'items': []}}}, ref)['result'], 'not_assessed')
+        d = rl.r_ss_data({'securescore': {'data': {'controls': [{'name': 'A', 'category': 'Data', 'score': 1}]}}, 'ss_profiles': {'data': {'items': [{'id': 'A', 'title': 'T', 'max': 5}]}}}, ref)
+        self.assertEqual(d['result'], 'gap')
+
+    def test_denied_collector_is_not_a_pass(self):
+        import m365_rules as rl
+        out = rl.evaluate({'ediscovery': {'status': 'denied', 'error': 'forbidden', 'data': {}}})
+        x = [c for c in out if c['control_id'] == 'DSC-04'][0]
+        self.assertEqual(x['result'], 'not_assessed')
+        self.assertEqual(x['reason'], 'denied')
+
+    def test_collectors_registered_for_every_implemented_endpoint(self):
+        keys = {k for k, _ in col.COLLECTORS}
+        for k in ('ss_profiles', 'incidents', 'mdi', 'ent_pkgs', 'lifecycle', 'agreements', 'ediscovery'):
+            self.assertIn(k, keys)
+            self.assertIn(k, cat.ENDPOINTS)
+        for c in cat.CONTROLS:
+            if c['status'] == 'implemented' and c.get('collector') not in ('statement', 'manual'):
+                self.assertIn(c['collector'], keys, c['id'])
+

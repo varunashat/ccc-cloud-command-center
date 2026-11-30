@@ -156,7 +156,8 @@ def c_skus(g):
 def c_securescore(g):
     d = g.get('/v1.0/security/secureScores?$top=1')
     s = (d.get('value') or [{}])[0]
-    return rec('securescore', data={'current': s.get('currentScore'), 'max': s.get('maxScore'), 'date': s.get('createdDateTime'), 'licensed_users': s.get('licensedUserCount'), 'enabled_services': s.get('enabledServices') or []})
+    return rec('securescore', data={'current': s.get('currentScore'), 'max': s.get('maxScore'), 'date': s.get('createdDateTime'), 'licensed_users': s.get('licensedUserCount'), 'enabled_services': s.get('enabledServices') or [],
+                                         'controls': [{'name': x.get('controlName'), 'category': x.get('controlCategory'), 'score': x.get('score'), 'state': x.get('implementationStatus') or ''} for x in (s.get('controlScores') or [])]})
 
 
 def c_audit(g):
@@ -241,8 +242,50 @@ def c_dns(g):
     return rec('dns', 'error' if len(bad) == len(out) else ('partial' if bad else 'ok'), {'items': out}, error=bad[0]['error'] if len(bad) == len(out) else '')
 
 
+def c_ss_profiles(g):
+    items, trunc = g.pages('/v1.0/security/secureScoreControlProfiles', max_pages=10)
+    out = [{'id': x.get('id'), 'title': x.get('title'), 'category': x.get('controlCategory'), 'service': x.get('service'), 'max': x.get('maxScore'), 'rank': x.get('rank'), 'tier': x.get('tier'),
+            'user_impact': x.get('userImpact'), 'cost': x.get('implementationCost'), 'deprecated': bool(x.get('deprecated'))} for x in items]
+    return rec('ss_profiles', 'partial' if trunc else 'ok', {'items': out}, truncated=trunc)
+
+
+def c_incidents(g):
+    items, trunc = g.pages('/v1.0/security/incidents?$top=50', max_pages=10)
+    out = [{'id': x.get('id'), 'name': x.get('displayName'), 'status': x.get('status'), 'severity': x.get('severity'), 'created': x.get('createdDateTime'), 'updated': x.get('lastUpdateDateTime'),
+            'assigned': x.get('assignedTo') or ''} for x in items]
+    return rec('incidents', 'partial' if trunc else 'ok', {'items': out}, truncated=trunc)
+
+
+def c_mdi(g):
+    items, trunc = g.pages('/v1.0/security/identities/sensors')
+    out = [{'name': x.get('displayName') or x.get('id'), 'health': x.get('healthStatus'), 'type': x.get('sensorType'), 'domain': x.get('domainName'), 'deployment': x.get('deploymentStatus')} for x in items]
+    return rec('mdi', 'partial' if trunc else 'ok', {'items': out}, truncated=trunc)
+
+
+def c_ent_pkgs(g):
+    items, trunc = g.pages('/v1.0/identityGovernance/entitlementManagement/accessPackages')
+    return rec('ent_pkgs', 'partial' if trunc else 'ok', {'items': [{'id': x.get('id'), 'name': x.get('displayName'), 'hidden': bool(x.get('isHidden')), 'created': x.get('createdDateTime')} for x in items]}, truncated=trunc)
+
+
+def c_lifecycle(g):
+    items, trunc = g.pages('/v1.0/identityGovernance/lifecycleWorkflows/workflows')
+    return rec('lifecycle', 'partial' if trunc else 'ok', {'items': [{'id': x.get('id'), 'name': x.get('displayName'), 'category': x.get('category'), 'enabled': bool(x.get('isEnabled')),
+                                                                       'scheduled': bool(x.get('isSchedulingEnabled'))} for x in items]}, truncated=trunc)
+
+
+def c_agreements(g):
+    items, trunc = g.pages('/v1.0/identityGovernance/termsOfUse/agreements')
+    return rec('agreements', 'partial' if trunc else 'ok', {'items': [{'id': x.get('id'), 'name': x.get('displayName'), 'reaccept': x.get('userReacceptRequiredFrequency'), 'per_device': bool(x.get('isPerDeviceAcceptanceRequired'))} for x in items]}, truncated=trunc)
+
+
+def c_ediscovery(g):
+    items, trunc = g.pages('/v1.0/security/cases/ediscoveryCases')
+    return rec('ediscovery', 'partial' if trunc else 'ok', {'items': [{'id': x.get('id'), 'name': x.get('displayName'), 'status': x.get('status'), 'created': x.get('createdDateTime'), 'modified': x.get('lastModifiedDateTime')} for x in items]}, truncated=trunc)
+
+
 COLLECTORS = [('org', c_org), ('users', c_users), ('mfa', c_mfa), ('ca', c_ca), ('authz', c_authz), ('secdef', c_secdef), ('role_assign', c_role_assign), ('role_elig', c_role_elig), ('access_reviews', c_access_reviews),
-              ('apps', c_apps), ('grants', c_grants), ('devices', c_devices), ('compliance', c_compliance), ('skus', c_skus), ('securescore', c_securescore), ('audit', c_audit), ('spo', c_spo), ('groups', c_groups), ('groups_inv', c_groups_inv), ('alerts', c_alerts), ('dns', c_dns)]
+              ('apps', c_apps), ('grants', c_grants), ('devices', c_devices), ('compliance', c_compliance), ('skus', c_skus), ('securescore', c_securescore), ('audit', c_audit), ('spo', c_spo), ('groups', c_groups), ('groups_inv', c_groups_inv), ('alerts', c_alerts), ('dns', c_dns),
+              ('ss_profiles', c_ss_profiles), ('incidents', c_incidents), ('mdi', c_mdi), ('ent_pkgs', c_ent_pkgs), ('lifecycle', c_lifecycle), ('agreements', c_agreements), ('ediscovery', c_ediscovery)]
 
 
 def run_one(key, fn, g):
