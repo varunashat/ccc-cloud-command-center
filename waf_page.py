@@ -38,7 +38,7 @@ $('mods').innerHTML=MODS.map(function(m){return '<label><input type="checkbox" v
 function modsList(){return [].slice.call($('mods').querySelectorAll('input:checked')).map(function(x){return x.value})}
 var PIL=['Cost Optimization','Reliability','Security','Operational Excellence','Performance Efficiency'],R=null,SEL=PIL[0];
 function money(n){return Math.round(n||0).toLocaleString()}
-j('/ai/waf/tenants').then(function(d){$('tsel').innerHTML='<option value="">Select a directory</option>'+(d.tenants||[]).map(function(t){return '<option value="'+t.id+'" data-n="'+esc(t.name)+'">'+esc(t.name)+(t.domain?' ('+esc(t.domain)+')':'')+'</option>'}).join('');if(d.error)$('tsel').innerHTML='<option value="">'+esc(d.error)+'</option>'});
+j('/ai/waf/tenants').then(function(d){$('tsel').innerHTML='<option value="">Select a directory</option>'+(d.tenants||[]).map(function(t){return '<option value="'+t.id+'" data-n="'+esc(t.name)+'">'+esc(t.name)+(t.domain?' ('+esc(t.domain)+')':'')+'</option>'}).join('');if(d.error){$('tsel').innerHTML='<option value="">'+esc(d.error)+'</option>';if(/sign.?in|expired|token/i.test(d.error)){var h=document.createElement('div');$('tsel').closest('.card').insertBefore(h,$('tsel').closest('.card').firstChild.nextSibling);ccReauth(h,d.error)}}});
 $('tsel').onchange=function(){$('tenant').value=this.value;var o=this.selectedOptions[0];if(o&&o.dataset.n)$('cust').value=o.dataset.n;if(this.value)loadSubs()};
 $('tenant').onchange=function(){if(this.value.trim())loadSubs()};
 function subsList(){return [].slice.call($('subs').querySelectorAll('input:checked')).map(function(x){return x.value})}
@@ -50,6 +50,11 @@ function loadSubs(){$('msg').textContent='Loading subscriptions...';$('subs').in
  $('msg').textContent=d.error||'';var s=d.subscriptions||[];
  $('subs').innerHTML=s.map(function(x){return '<label><input type="checkbox" value="'+x.id+'"'+(x.state==='Enabled'?' checked':'')+'> '+esc(x.name)+' <span class="note">'+x.id.slice(0,8)+' · '+esc(x.state)+'</span></label>'}).join('')||'<span class="note">No subscriptions visible in this directory for your account.</span>';
  $('subs').onchange=upd;upd()})}
+
+function ccReauth(host,why){host.innerHTML='<div class="warn" style="border:1px solid #6b4f12;background:#2a2108;border-radius:10px;padding:10px;margin:10px 0">'+(why||'Your Microsoft sign-in has expired. This happens after the app is updated.')+' <button class="btn" id="rsgn" style="margin:0 6px">Sign in again</button><span id="rsgo" class="note"></span></div>';
+document.getElementById('rsgn').onclick=function(){var o=document.getElementById('rsgo');o.textContent=' Starting...';fetch('/auth/device',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(function(r){return r.json()}).then(function(d){if(d.error){o.textContent=' '+d.error;return}
+o.innerHTML=' Open <a href="'+d.url+'" target="_blank" rel="noopener">'+d.url+'</a> and enter the code <b style="font-size:18px;letter-spacing:2px">'+d.code+'</b>';
+(function p(){fetch('/auth/poll',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({fid:d.fid})}).then(function(r){return r.json()}).then(function(s){if(s.status==='done'){o.textContent=' Signed in. Reloading...';location.reload()}else if(s.status==='failed'){o.textContent=' Sign-in failed. Try again.'}else setTimeout(p,2500)})})()})}}
 function needSignin(){var m=$('msg');m.innerHTML='You are not signed in to this directory yet. <button class="btn s" id="sgn" style="margin:0 6px">Sign in to this directory</button>';
  $('sgn').onclick=function(){m.textContent='Starting sign-in...';post('/ai/boq/signin',{tenant:$('tenant').value.trim()}).then(function(d){
   if(d.error){m.textContent=d.error;return}
