@@ -102,3 +102,12 @@ class Outputs(unittest.TestCase):
         self.assertIn('Sample customer', t)
         self.assertIn('PAYMENT TERMS', t)
         self.assertNotIn('June 2024', t)
+
+
+class Initiate(unittest.TestCase):
+    def test_engagement_proposal(self):
+        import waf_proposal, io, docx
+        d = docx.Document(io.BytesIO(waf_proposal.build_docx({'mode': 'initiate', 'customer': 'Acme', 'id': 'x1', 'time': '2026-11-30T09:00:00'})))
+        t = '\n'.join(p.text for p in d.paragraphs) + '\n'.join(c.text for tb in d.tables for r in tb.rows for c in r.cells)
+        for w in ('Deliverables and outputs', 'Access required from the customer', 'Out-of-scope and exclusions', 'Executive presentation', 'Acme'):
+            self.assertIn(w, t)

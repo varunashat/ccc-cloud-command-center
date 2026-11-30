@@ -621,6 +621,15 @@ def install(handler_cls):
         try:
             import boq_compliance
             from discovery.azure_discovery import check_tenant, list_subscriptions, list_tenants
+            if path == '/ai/waf/proposal' and a('mode') == 'initiate':
+                import waf_proposal
+                cust = ' '.join(a('customer').split())[:80] or 'the Customer'
+                data = waf_proposal.build_docx({'mode': 'initiate', 'customer': cust, 'id': dt.datetime.now().strftime('%y%m%d%H%M'), 'time': dt.datetime.now().isoformat(timespec='seconds')})
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')
+                self.send_header('Content-Disposition', 'attachment; filename="Noventiq_assessment_proposal.docx"')
+                self.send_header('Content-Length', str(len(data))); self.end_headers(); self.wfile.write(data)
+                return
             if path == '/waf-assessment':
                 from waf_page import PAGE
                 try:

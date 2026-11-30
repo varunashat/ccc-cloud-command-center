@@ -25,7 +25,8 @@ details{border-bottom:1px solid var(--line);padding:6px 0}summary{cursor:pointer
 </div>
 <div class="card"><h2>3 · Assessment modules <span class="note">run any combination; each is independent</span></h2><div class="subs" id="mods" style="max-height:none"></div>
 <button class="btn s" id="verify" disabled>Verify access first</button> <span class="note" id="vmsg"></span><div id="vres"></div>
-<button class="btn" id="run" disabled>4 · Run assessment on ticked subscriptions</button> <span class="note" id="rmsg"></span></div>
+<button class="btn" id="run" disabled>4 · Run assessment on ticked subscriptions</button> <span class="note" id="rmsg"></span>
+<div class="note" style="margin-top:10px">Starting with a new client? <a href="#" id="propgo">Download the engagement proposal (Word)</a>: what we will assess, exactly what we deliver, the access needed and the timeline. Uses the customer name above.</div></div>
 <div id="res"></div>
 <div class="card"><h2>Previous assessments</h2><div id="hist" class="scr"></div></div></div>
 <script>
@@ -58,6 +59,7 @@ function needSignin(){var m=$('msg');m.innerHTML='You are not signed in to this 
    post('/ai/boq/signinpoll',{fid:d.fid}).then(function(s){if(s.status==='done'){clearInterval(t);loadSubs()}else if(s.status==='failed'||s.status==='denied'){clearInterval(t);m.textContent=s.message||'Sign-in failed.'}})},3000)})}}
 $('all').onclick=function(){[].forEach.call($('subs').querySelectorAll('input'),function(x){x.checked=true});upd()};
 $('none').onclick=function(){[].forEach.call($('subs').querySelectorAll('input'),function(x){x.checked=false});upd()};
+$('propgo').onclick=function(e){e.preventDefault();location.href='/ai/waf/proposal?mode=initiate&customer='+encodeURIComponent($('cust').value.trim())};
 $('run').onclick=function(){var s=subsList();if(!s.length)return;$('run').disabled=true;$('rmsg').textContent='Starting...';post('/ai/waf/start',{tenant:$('tenant').value.trim(),subscriptions:s,customer:$('cust').value.trim(),modules:modsList()}).then(function(d){
  if(d.error){$('rmsg').textContent=d.error;$('run').disabled=false;return}poll(d.task,0)})};
 function poll(id,n){j('/ai/waf/state?id='+id).then(function(s){
