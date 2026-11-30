@@ -1,1 +1,0 @@
-{"id": "9290172c5322", "name": "Invite Co", "created": "2026-11-30T18:00:25+00:00", "created_by": "x", "option": "", "tenant_id": "", "status": "not_connected", "scope": {"workloads": ["entra", "intune", "sharepoint", "licensing"], "subsidiaries": "all"}, "consent": {}, "sealed": "", "evidence_deleted": null}

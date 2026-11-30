@@ -1,2 +1,0 @@
-{"at": "2026-11-30T18:07:45+00:00", "actor": "x", "event": "customer_created", "name": "Run 1796062065.4368289"}
-{"at": "2026-11-30T18:07:45+00:00", "actor": "x", "event": "collection_finished", "run": "dddddddddd", "summary": {"total": 45, "passed": 10, "gap": 23, "not_applicable": 0, "not_assessed": 12, "assessed": 33, "note": "33 of 45 controls were assessed; 12 could not be assessed and are not counted as passes; 0 not applicable."}}

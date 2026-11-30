@@ -5,3 +5,4 @@ profiles/
 logs/
 reports/
 .env*
+m365/

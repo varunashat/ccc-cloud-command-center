@@ -1,4 +1,0 @@
-{"at": "2026-11-30T17:37:09+00:00", "actor": "x", "event": "customer_created", "name": "C5"}
-{"at": "2026-11-30T17:37:09+00:00", "actor": "x", "event": "app_connected", "app_id": "app", "expires": "2027-01-01"}
-{"at": "2026-11-30T17:37:09+00:00", "actor": "x", "event": "evidence_deleted"}
-{"at": "2026-11-30T17:37:09+00:00", "actor": "x", "event": "access_revoked"}

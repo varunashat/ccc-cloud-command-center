@@ -12,6 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ['CCC_STATE'] = tempfile.mkdtemp()
+os.environ['CCC_M365_DIR'] = tempfile.mkdtemp()
 from cryptography.fernet import Fernet
 
 import m365_catalog as cat

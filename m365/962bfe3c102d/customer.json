@@ -1,1 +1,0 @@
-{"id": "962bfe3c102d", "name": "HTTP Co", "created": "2026-11-30T18:36:46+00:00", "created_by": "a@x.com", "option": "", "tenant_id": "", "status": "not_connected", "scope": {"workloads": ["entra", "intune", "sharepoint", "licensing"], "subsidiaries": "all"}, "consent": {}, "sealed": "", "evidence_deleted": null}

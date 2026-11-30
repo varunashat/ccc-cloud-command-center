@@ -1,1 +1,0 @@
-{"id": "274ae0d1a9f9", "name": "Run 1796060243.7354202", "created": "2026-11-30T17:37:23+00:00", "created_by": "x", "option": "A", "tenant_id": "99999999-0000-0000-0000-000000000000", "status": "not_connected", "scope": {"workloads": ["entra", "intune", "sharepoint", "licensing"], "subsidiaries": "all"}, "consent": {}, "sealed": "", "evidence_deleted": null}

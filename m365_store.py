@@ -17,6 +17,10 @@ RID = re.compile(r'[a-f0-9]{10}')
 
 
 def root():
+    if os.environ.get('CCC_M365_DIR'):
+        p = Path(os.environ['CCC_M365_DIR'])
+        p.mkdir(parents=True, exist_ok=True)
+        return p
     try:
         import app
         base = Path(app.ROOT)
