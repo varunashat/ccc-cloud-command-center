@@ -288,6 +288,8 @@ class Ctx:
             add(('foundry', 'AI Foundry: Connectivity & Security', 'How Foundry is connected and whether it is locked down'))
         if self.A.get('observability'):
             add(('obs', 'Guardrails & Observability', 'Logging, alerting, policy and protection coverage'))
+        if (self.res.get('inventory') or {}).get('summary', {}).get('total'):
+            add(('inv', 'Resource Inventory & Azure BOQ', 'Every resource with its SKU, and the BOQ for what runs today'))
         add(('reg', 'Findings Register', 'Every finding by pillar with the affected count'))
         add(('basis', 'Basis of Assessment & Next Steps', 'Assumptions, validation and approvals'))
         self.num = {k: i for i, (k, _, _) in enumerate(self.chapters, 1)}
@@ -713,6 +715,36 @@ def ch_obs(S, c):
     S.append(PageBreak())
 
 
+def ch_inv(S, c):
+    import os
+    iv = c.res['inventory']
+    sm = iv['summary']
+    h1(S, c.n('inv'), 'Resource Inventory & Azure BOQ', f"{sm['total']} resources in {sm['subscriptions']} subscription(s) and {len(sm['regions'])} region(s); {sm['with_sku']} carry a SKU or size.")
+    tiles(S, [(str(sm['total']), 'resources captured', 'blue'), (str(sm['with_sku']), 'with a SKU / size', 'blue'), (str(len(sm['by_type'])), 'service types', 'blue'), (str(sm['subscriptions']), 'subscriptions', 'blue')], big=19)
+    S.append(Paragraph('Resources by service', H2))
+    S.append(table([['Service', 'Resources', 'With SKU', 'Cost / 30 days']] + [[E(x['type']), str(x['count']), str(x['with_sku']), money(x['cost_30d'], c.cur)] for x in sm['by_type'][:20]], [FW * .46, FW * .16, FW * .16, FW * .22], align_right=(1, 2, 3)))
+    S.append(Paragraph('Most common SKUs and sizes', H2))
+    S.append(table([['Service', 'SKU / size', 'Tier', 'Count', 'Cost / 30 days']] + [[E(x['type']), E(x['sku']), E(x['tier']), str(x['count']), money(x['cost_30d'], c.cur)] for x in sm['by_sku'][:30]], [FW * .26, FW * .3, FW * .14, FW * .1, FW * .2], align_right=(3, 4)))
+    bs = {}
+    try:
+        import waf_assessment
+        bs = waf_assessment.boq_status(c.rec['id'])
+    except Exception:
+        pass
+    S.append(Paragraph('Azure BOQ for the existing workloads', H2))
+    base = (os.environ.get('CCC_PUBLIC_URL') or 'https://cloud-command-center.icyhill-ea3b0d83.uaenorth.azurecontainerapps.io').rstrip('/')
+    if bs.get('status') == 'done':
+        cur = '$' if bs['currency'] == 'USD' else bs['currency'] + ' '
+        tiles(S, [(str(bs['lines']), 'priced BOQ lines', 'blue'), (money(bs['monthly_payg'], cur), 'per month, pay-as-you-go', 'blue'), (money(bs['monthly_rec'], cur), 'per month, recommended mix', 'green')], big=19)
+        link = f"{base}/ai/waf/boq?id={c.rec['id']}&amp;f="
+        bullets(S, [f'<a href="{link}boq.xlsx" color="#0b6bcb">Download the BOQ workbook (Excel)</a> and <a href="{link}boq.html" color="#0b6bcb">open the BOQ page</a>. Sign in to Cloud Command Center first.',
+                    'Prices are Microsoft public list prices from the Azure Retail Prices API. EA, CSP and negotiated discounts and taxes are not applied.',
+                    'Resources with no list-price mapping are carried at their actual billed cost for the last 30 days, so the BOQ total ties back to real spend.'])
+    else:
+        bullets(S, [f"The BOQ for these workloads is built from the Resource inventory sheet. Open the assessment in Cloud Command Center and press <b>Build Azure BOQ</b>: {base}/waf-assessment"])
+    S.append(PageBreak())
+
+
 def ch_reg(S, c):
     h1(S, c.n('reg'), 'Findings Register', 'Every finding by pillar with the number of affected resources. The Excel file lists each affected resource.')
     for pil in ('Reliability', 'Security', 'Cost Optimization', 'Operational Excellence', 'Performance Efficiency'):
@@ -783,7 +815,7 @@ def build_pdf(rec):
     cover(S, c)
     contents(S, c)
     fns = {'summary': ch_summary, 'glance': ch_glance, 'spend': ch_spend, 'levers': ch_levers, 'findings': ch_findings, 'plan': ch_plan, 'ri': ch_ri, 'backup': ch_backup, 'apps': ch_apps, 'clean': ch_clean, 'road': ch_road, 'down': ch_down,
-           'arch': ch_arch, 'sec': ch_sec, 'net': ch_net, 'foundry': ch_foundry, 'obs': ch_obs, 'reg': ch_reg, 'basis': ch_basis}
+           'arch': ch_arch, 'sec': ch_sec, 'net': ch_net, 'foundry': ch_foundry, 'obs': ch_obs, 'inv': ch_inv, 'reg': ch_reg, 'basis': ch_basis}
     for k, _, _ in c.chapters:
         try:
             fns[k](S, c)

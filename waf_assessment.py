@@ -108,6 +108,10 @@ def run(rid, user, tenant, subs, customer, modules=None):
                          'findings': res['summary']['findings'], 'saving': res['summary']['estimated_saving_30d'], 'modules': modules})
             _jsave(_root() / 'history.json', h[:200])
         STATE[rid] = {'status': 'done', 'id': rid}
+        try:
+            make_boq(rid, rec)
+        except Exception:
+            logging.warning('waf boq auto-build failed')
     except Exception as e:
         logging.warning('waf run failed: %s', traceback.format_exc()[-600:])
         STATE[rid] = {'status': 'failed', 'error': str(e)[:300]}
@@ -123,6 +127,88 @@ def start(user, tenant, subs, customer, modules=None):
     STATE[rid] = {'status': 'running', 'msg': 'Starting…', 'user': user}
     threading.Thread(target=run, args=(rid, user, tenant, subs, str(customer or '')[:120], modules), daemon=True).start()
     return rid
+
+
+
+# ----------------------------------------------------------------------------- Azure BOQ for the existing workloads
+BOQ_FILES = ('boq.xlsx', 'boq.html', 'boq.json')
+
+
+def _boq_dir(rid):
+    d = _root() / 'boq' / rid
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _estimator():
+    import sys
+    try:
+        import app
+        return app.est()
+    except Exception:
+        p = str(Path(__file__).parent / 'estimator')
+        if p not in sys.path:
+            sys.path.insert(0, p)
+        import azure_estimator
+        return azure_estimator
+
+
+def boq_status(rid):
+    d = _root() / 'boq' / rid
+    st = _jload(d / 'status.json', None)
+    if st and st.get('status') == 'running' and STATE.get('boq-' + rid, {}).get('status') != 'running':
+        st = {'status': 'failed', 'message': 'Stopped (app restarted). Build it again.'}
+    if st and st.get('status') == 'done':
+        st['links'] = {f: f'/ai/waf/boq?id={rid}&f={f}' for f in BOQ_FILES if (d / f).is_file()}
+    return st or {'status': 'none'}
+
+
+def make_boq(rid, rec, currency=None):
+    """Price every mappable existing resource from the public Azure Retail Prices API and write boq.xlsx / boq.html / boq.json."""
+    d = _boq_dir(rid)
+    st = {'status': 'running', 'message': 'Mapping resources to BOQ lines...'}
+    STATE['boq-' + rid] = st
+    _jsave(d / 'status.json', st)
+    try:
+        inv = (rec['result'] or {}).get('inventory') or {}
+        items, notes = inv.get('boq_items') or [], inv.get('boq_notes') or []
+        if not items:
+            raise ValueError('No priceable resources were found in this assessment.')
+        e = _estimator()
+        cur = currency or (inv.get('currency') if inv.get('currency') in e.CURRENCIES else 'USD')
+        defaults = {'region': 'uaenorth', 'hours': float(e.HOURS), 'ahub': False, 'disk_tier': 'premium', 'include_off': False, 'currency': cur}
+        norm, warns = [], list(notes)
+        for it in items:
+            try:
+                norm.append(e.normalize_item(it, defaults))
+            except Exception as ex:
+                warns.append(f"{it.get('type')} {it.get('name')}: {ex}")
+        if cur != inv.get('currency'):
+            norm = [n for n in norm if n['type'] != 'custom']
+            warns.append(f"Billed-cost lines were left out because the billing currency {inv.get('currency')} is not available for list prices.")
+
+        def log(m):
+            st['message'] = m
+        res = e.estimate(norm, rec.get('customer') or 'Customer', cur, cache_dir=_root() / 'price-cache', log=log, project='Existing Azure workloads (from WAF assessment ' + rid + ')')
+        res['input'] = {'file': 'WAF assessment ' + rid, 'format': 'Resource Graph inventory', 'warnings': warns}
+        e.write_outputs(res, d)
+        st = {'status': 'done', 'message': 'BOQ ready.', 'lines': len(res['lines']), 'errors': res['errors'][:50], 'warnings': warns[:50], 'currency': cur,
+              'monthly_payg': res['summary']['payg']['monthly'], 'monthly_rec': res['summary']['rec']['monthly'], 'by_type': res['by_type'],
+              'time': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')}
+    except Exception as ex:
+        logging.warning('waf boq failed: %s', traceback.format_exc()[-600:])
+        st = {'status': 'failed', 'message': (str(ex) if isinstance(ex, ValueError) else type(ex).__name__ + ': could not build the BOQ. Check access to prices.azure.com.')[:400]}
+    STATE['boq-' + rid] = st
+    _jsave(d / 'status.json', st)
+    return st
+
+
+def start_boq(rid, rec):
+    if STATE.get('boq-' + rid, {}).get('status') == 'running':
+        return boq_status(rid)
+    STATE['boq-' + rid] = {'status': 'running', 'message': 'Starting...'}
+    threading.Thread(target=make_boq, args=(rid, rec), daemon=True).start()
+    return {'status': 'running', 'message': 'Starting...'}
 
 
 # ----------------------------------------------------------------------------- reports
@@ -141,6 +227,34 @@ def export_xlsx(rec, path):
     ws.append(['Customer', rec.get('customer', '')]); ws.append(['Directory', rec['tenant']]); ws.append(['Assessed (UTC)', rec['time']])
     ws.append(['Resources', s['resources']]); ws.append(['Spend last 30 days', f"{s['currency']} {s['cost_30d']:,.2f}"])
     ws.append(['Estimated monthly saving', f"{s['currency']} {s['estimated_saving_30d']:,.2f}"]); ws.append([])
+    iv = res.get('inventory')
+    if iv:
+        wi_ = wb.create_sheet('Resource inventory')
+        wi_.append(['Subscription', 'Resource group', 'Name', 'Resource type', 'Service', 'Kind', 'Region', 'Zones', 'SKU / size', 'Tier', 'Capacity', 'Family', 'Detail', 'Cost last 30 days', 'Resource ID']); hdr(wi_)
+        for x in iv['rows']:
+            wi_.append([x['subscription'], x['rg'], x['name'], x['type'], x['kind_label'], x['kind'], x['location'], x['zones'], x['sku'], x['tier'], x['capacity'], x['family'], x['detail'], x['cost_30d'], x['id']])
+        wi_.freeze_panes = 'A2'; wi_.auto_filter.ref = wi_.dimensions
+        for col, w in zip('ABCDEFGHIJKLMNO', (38, 26, 34, 44, 24, 14, 14, 8, 24, 14, 10, 10, 40, 14, 60)):
+            wi_.column_dimensions[col].width = w
+        wk = wb.create_sheet('SKU summary')
+        wk.append(['Service', 'SKU / size', 'Tier', 'Count', 'Cost last 30 days']); hdr(wk)
+        for x in iv['summary']['by_sku']:
+            wk.append([x['type'], x['sku'], x['tier'], x['count'], x['cost_30d']])
+        wt_ = wb.create_sheet('Services')
+        wt_.append(['Service', 'Resources', 'With a SKU', 'Cost last 30 days']); hdr(wt_)
+        for x in iv['summary']['by_type']:
+            wt_.append([x['type'], x['count'], x['with_sku'], x['cost_30d']])
+        wb_ = wb.create_sheet('BOQ inputs')
+        wb_.append(['Type', 'Name', 'Region', 'Quantity', 'SKU', 'OS', 'AHUB', 'Tier', 'vCores', 'Disk GB', 'Monthly (billed)', 'Notes']); hdr(wb_)
+        for x in iv.get('boq_items', []):
+            wb_.append([x.get('type'), x.get('name'), x.get('region'), x.get('quantity'), x.get('sku') or x.get('size_gb') or '', x.get('os', ''), x.get('ahub', ''), x.get('tier', ''), x.get('vcores', ''),
+                        x.get('size_gb', ''), x.get('monthly', ''), x.get('notes', '')])
+        bs = boq_status(rec['id'])
+        if bs.get('status') == 'done':
+            wsb = wb.create_sheet('Azure BOQ')
+            wsb.append(['Item', 'Value']); hdr(wsb)
+            wsb.append(['Priced lines', bs['lines']]); wsb.append(['Monthly, pay-as-you-go', f"{bs['currency']} {bs['monthly_payg']:,.2f}"]); wsb.append(['Monthly, recommended mix', f"{bs['currency']} {bs['monthly_rec']:,.2f}"])
+            wsb.append(['Full BOQ workbook', f"/ai/waf/boq?id={rec['id']}&f=boq.xlsx"]); wsb.append(['BOQ web page', f"/ai/waf/boq?id={rec['id']}&f=boq.html"])
     tp = res.get('topology')
     if tp:
         wt = wb.create_sheet('Network topology')
@@ -491,7 +605,7 @@ def install(handler_cls):
     if getattr(handler_cls, '_waf_installed', False):
         return
     real_get, real_post = handler_cls.do_GET, handler_cls.do_POST
-    G = ('/waf-assessment', '/ai/waf/tenants', '/ai/waf/subs', '/ai/waf/state', '/ai/waf/result', '/ai/waf/history', '/ai/waf/pdf', '/ai/waf/xlsx', '/ai/waf/topology')
+    G = ('/waf-assessment', '/ai/waf/tenants', '/ai/waf/subs', '/ai/waf/state', '/ai/waf/result', '/ai/waf/history', '/ai/waf/pdf', '/ai/waf/xlsx', '/ai/waf/topology', '/ai/waf/boq')
 
     def do_GET(self):
         path, _, qs = self.path.partition('?')
@@ -531,6 +645,19 @@ def install(handler_cls):
                 return self.send(404, {'error': 'Unknown assessment.'})
             if path == '/ai/waf/result':
                 return self.send(200, rec)
+            if path == '/ai/waf/boq':
+                f = a('f')
+                if not f:
+                    return self.send(200, boq_status(rid))
+                if f not in BOQ_FILES or not (_root() / 'boq' / rid / f).is_file():
+                    return self.send(404, {'error': 'The BOQ is not built yet. Build it first.'})
+                data = (_root() / 'boq' / rid / f).read_bytes()
+                ctype = {'boq.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'boq.html': 'text/html; charset=utf-8', 'boq.json': 'application/json'}[f]
+                self.send_response(200)
+                self.send_header('Content-Type', ctype)
+                self.send_header('Content-Disposition', f'{"inline" if f == "boq.html" else "attachment"}; filename="Azure_BOQ_{rid}.{f.split(".")[1]}"')
+                self.send_header('Content-Length', str(len(data))); self.end_headers(); self.wfile.write(data)
+                return
             if path == '/ai/waf/topology':
                 import waf_topology
                 tp = (rec['result'] or {}).get('topology')
@@ -554,7 +681,7 @@ def install(handler_cls):
 
     def do_POST(self):
         path = self.path.split('?', 1)[0]
-        if path not in ('/ai/waf/start', '/ai/waf/verify'):
+        if path not in ('/ai/waf/start', '/ai/waf/verify', '/ai/waf/boqrun'):
             return real_post(self)
         o = self.headers.get('Origin')
         if o is not None and urllib.parse.urlparse(o).netloc != self.headers.get('Host'):
@@ -565,6 +692,12 @@ def install(handler_cls):
         try:
             size = int(self.headers.get('Content-Length', '0') or 0)
             p = json.loads(self.rfile.read(size) or b'{}') if 0 < size < 200_000 else {}
+            if path == '/ai/waf/boqrun':
+                rid = str(p.get('id', ''))
+                rec = _jload(_root() / 'runs' / (rid + '.json'), None) if re.fullmatch(r'[a-f0-9]{10}', rid) else None
+                if not rec:
+                    return self.send(404, {'error': 'Unknown assessment.'})
+                return self.send(200, start_boq(rid, rec))
             subs = [str(x) for x in (p.get('subscriptions') or [])][:50]
             if not subs:
                 return self.send(400, {'error': 'Tick at least one subscription.'})

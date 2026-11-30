@@ -1066,6 +1066,11 @@ def analyze(ev, modules=None):
     except Exception as exc:
         out['warnings'].append(f'Analytics skipped: {exc}')
     try:
+        import waf_inventory
+        out['inventory'] = waf_inventory.build(inv, ev)
+    except Exception as exc:
+        out['warnings'].append(f'Resource inventory skipped: {exc}')
+    try:
         import waf_cost
         out['cost_report'] = waf_cost.build(inv, ev, out)
     except Exception as exc:
