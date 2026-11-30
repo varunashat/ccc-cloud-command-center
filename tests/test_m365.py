@@ -1,0 +1,456 @@
+"""Microsoft 365 assessment tests. Collectors are exercised against a FIXTURE Graph (clearly synthetic data, not a real tenant): these prove the logic, not the live Microsoft behaviour."""
+import datetime as dt
+import io
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+import urllib.error
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+os.environ['CCC_STATE'] = tempfile.mkdtemp()
+from cryptography.fernet import Fernet
+
+import m365_catalog as cat
+import m365_collect as col
+import m365_graph as gr
+import m365_rules as rules
+import m365_service as svc
+import m365_store as st
+
+TID = '11111111-2222-3333-4444-555555555555'
+OLD = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=200)).isoformat()
+NEW = dt.datetime.now(dt.timezone.utc).isoformat()
+
+
+def fixture(deny=(), tid=TID, many=False):
+    """FIXTURE tenant: 3 subsidiaries, 1 stale guest, 1 admin without MFA, compliant and non-compliant laptops."""
+    users = [{'id': f'u{i}', 'displayName': f'User {i}', 'userPrincipalName': f'u{i}@a.test', 'accountEnabled': True, 'userType': 'Member', 'companyName': ['Sub A', 'Sub B', 'Sub C', ''][i % 4], 'createdDateTime': OLD,
+              'assignedLicenses': [{'skuId': 's1'}], 'signInActivity': {'lastSignInDateTime': NEW if i % 5 else OLD}} for i in range(20)]
+    users.append({'id': 'g1', 'displayName': 'Guest', 'userPrincipalName': 'g@x.test', 'accountEnabled': True, 'userType': 'Guest', 'companyName': '', 'createdDateTime': OLD, 'assignedLicenses': [], 'signInActivity': {'lastSignInDateTime': OLD}})
+    mfa = [{'id': f'u{i}', 'userPrincipalName': f'u{i}@a.test', 'isMfaRegistered': i != 3, 'isMfaCapable': True, 'isAdmin': i in (0, 3), 'userType': 'member', 'methodsRegistered': []} for i in range(20)]
+    routes = {
+        '/v1.0/organization': {'value': [{'id': tid, 'displayName': 'Fixture Group', 'verifiedDomains': [{'name': 'a.test'}], 'onPremisesSyncEnabled': True, 'onPremisesLastSyncDateTime': NEW, 'assignedPlans': []}]},
+        '/v1.0/users': {'value': users}, '/v1.0/reports/authenticationMethods/userRegistrationDetails': {'value': mfa},
+        '/v1.0/identity/conditionalAccess/policies': {'value': [{'id': 'p1', 'displayName': 'MFA all', 'state': 'enabled', 'conditions': {'users': {'includeUsers': ['All'], 'excludeUsers': ['u9']}, 'applications': {'includeApplications': ['All']}, 'clientAppTypes': ['all']},
+                                                                    'grantControls': {'builtInControls': ['mfa'], 'operator': 'OR'}, 'sessionControls': None}]},
+        '/v1.0/policies/authorizationPolicy': {'defaultUserRolePermissions': {'allowedToCreateApps': True}, 'allowInvitesFrom': 'everyone'},
+        '/v1.0/policies/identitySecurityDefaultsEnforcementPolicy': {'isEnabled': False},
+        '/v1.0/roleManagement/directory/roleDefinitions': {'value': [{'id': 'd1', 'displayName': 'Global Administrator', 'templateId': '62e90394-69f5-4237-9190-012177145e10'}]},
+        '/v1.0/roleManagement/directory/roleAssignments': {'value': [{'principalId': f'u{i}', 'roleDefinitionId': 'd1', 'directoryScopeId': '/', 'principal': {'@odata.type': '#microsoft.graph.user', 'displayName': f'User {i}'}} for i in range(7)]},
+        '/v1.0/roleManagement/directory/roleEligibilityScheduleInstances': {'value': []},
+        '/v1.0/identityGovernance/accessReviews/definitions': {'value': []},
+        '/v1.0/applications': {'value': [{'id': 'a1', 'appId': 'x', 'displayName': 'Old app', 'passwordCredentials': [{'endDateTime': '2020-01-01T00:00:00Z'}], 'keyCredentials': [], 'owners': [],
+                                          'requiredResourceAccess': [{'resourceAppId': col.GRAPH_APP_ID, 'resourceAccess': [{'id': '19dbc75e-c2e2-444c-a770-ec69d8559fc7', 'type': 'Role'}]}]}]},
+        '/v1.0/oauth2PermissionGrants': {'value': [{'clientId': 'c', 'resourceId': 'r', 'consentType': 'AllPrincipals', 'scope': 'Mail.ReadWrite User.Read'}]},
+        '/v1.0/deviceManagement/managedDevices': {'value': [{'id': 'd1', 'deviceName': 'L1', 'operatingSystem': 'Windows', 'complianceState': 'compliant', 'isEncrypted': True, 'lastSyncDateTime': NEW},
+                                                            {'id': 'd2', 'deviceName': 'L2', 'operatingSystem': 'Windows', 'complianceState': 'noncompliant', 'isEncrypted': False, 'lastSyncDateTime': OLD}]},
+        '/v1.0/deviceManagement/deviceCompliancePolicies': {'value': [{'displayName': 'Win', '@odata.type': '#microsoft.graph.windows10CompliancePolicy'}]},
+        '/v1.0/subscribedSkus': {'value': [{'skuId': 's1', 'skuPartNumber': 'SPE_E3', 'prepaidUnits': {'enabled': 100}, 'consumedUnits': 60, 'capabilityStatus': 'Enabled', 'servicePlans': [{'servicePlanName': 'AAD_PREMIUM_P2'}]}]},
+        '/v1.0/security/secureScores': {'value': [{'currentScore': 40, 'maxScore': 100, 'createdDateTime': NEW}]},
+        '/v1.0/auditLogs/directoryAudits': {'value': [{'id': '1'}]}, '/v1.0/auditLogs/signIns': {'value': [{'id': '1'}]},
+        '/v1.0/admin/sharepoint/settings': {'sharingCapability': 'externalUserAndGuestSharing'}}
+    calls = []
+
+    class Resp:
+        def __init__(s, b): s.b = b
+        def __enter__(s): return s
+        def __exit__(s, *a): return False
+        def read(s): return json.dumps(s.b).encode()
+
+    def opener(req, timeout=0):
+        calls.append((req.get_method(), req.full_url))
+        p = req.full_url[len(gr.GRAPH):].split('?')[0]
+        for d in deny:
+            if p.startswith(d):
+                raise urllib.error.HTTPError(req.full_url, 403, 'x', {}, io.BytesIO(b'{"error":{"message":"Insufficient privileges"}}'))
+        if p not in routes:
+            raise urllib.error.HTTPError(req.full_url, 404, 'x', {}, io.BytesIO(b'{}'))
+        return Resp(routes[p])
+    opener.calls = calls
+    return opener
+
+
+def run_facts(opener):
+    g = gr.Graph(lambda: 'tok', opener=opener, sleep=lambda s: None)
+    return {k: col.run_one(k, fn, g) for k, fn in col.COLLECTORS}
+
+
+class Graph(unittest.TestCase):
+    def test_get_only_v1_only(self):
+        g = gr.Graph(lambda: 't', opener=fixture())
+        for bad in ('/beta/users', '/v1.0/../x', 'https://evil/v1.0/x'):
+            with self.assertRaises(ValueError):
+                g.get(bad)
+
+    def test_only_get_methods_used(self):
+        o = fixture()
+        run_facts(o)
+        self.assertTrue(o.calls and all(m == 'GET' for m, _ in o.calls))
+
+    def test_throttle_backoff_honours_retry_after(self):
+        n = {'i': 0}
+        sleeps = []
+
+        def op(req, timeout=0):
+            n['i'] += 1
+            if n['i'] < 3:
+                raise urllib.error.HTTPError(req.full_url, 429, 'x', {'Retry-After': '7'}, io.BytesIO(b'{}'))
+            return fixture()(req)
+        g = gr.Graph(lambda: 't', opener=op, sleep=sleeps.append)
+        self.assertIn('value', g.get('/v1.0/organization'))
+        self.assertEqual(sleeps, [7.0, 7.0])
+
+    def test_pagination_truncation_flagged(self):
+        def op(req, timeout=0):
+            class R:
+                def __enter__(s): return s
+                def __exit__(s, *a): return False
+                def read(s): return json.dumps({'value': [1, 2], '@odata.nextLink': gr.GRAPH + '/v1.0/users?p=1'}).encode()
+            return R()
+        items, trunc = gr.Graph(lambda: 't', opener=op).pages('/v1.0/users', max_pages=3)
+        self.assertTrue(trunc)
+        self.assertEqual(len(items), 6)
+
+    def test_cancel(self):
+        g = gr.Graph(lambda: 't', opener=fixture(), cancelled=lambda: True)
+        with self.assertRaises(gr.Cancelled):
+            g.get('/v1.0/organization')
+
+
+class Rules(unittest.TestCase):
+    def setUp(self):
+        self.facts = run_facts(fixture())
+        self.checks = {c['control_id']: c for c in rules.evaluate(self.facts, tenant=TID, customer='Fixture')}
+
+    def test_every_control_has_a_check_and_required_fields(self):
+        self.assertEqual(len(self.checks), len(cat.CONTROLS))
+        for c in self.checks.values():
+            for k in ('tenant', 'customer', 'workload', 'expected', 'observed', 'source_endpoint', 'evidence_ref', 'timestamp', 'collection_window', 'rule_version', 'severity', 'impact', 'recommendation', 'owner', 'prerequisites', 'limitations', 'result', 'evidence_type'):
+                self.assertIn(k, c)
+            self.assertIn(c['result'], ('passed', 'gap', 'not_applicable', 'not_assessed'))
+
+    def test_findings_from_fixture(self):
+        self.assertEqual(self.checks['IDN-01']['result'], 'gap')
+        self.assertEqual(self.checks['PRV-01']['result'], 'gap')          # 7 global admins
+        self.assertEqual(self.checks['DEV-01']['result'], 'gap')
+        self.assertEqual(self.checks['CA-04']['result'], 'gap')
+        self.assertEqual(self.checks['WLI-03']['result'], 'gap')
+        self.assertEqual(self.checks['CA-02']['result'], 'passed')
+        self.assertEqual(self.checks['DEV-01']['denominator'], 2)
+
+    def test_planned_never_pass(self):
+        for c in cat.CONTROLS:
+            if c['status'] == 'planned':
+                self.assertEqual(self.checks[c['id']]['result'], 'not_assessed')
+
+    def test_denied_collector_is_not_a_pass(self):
+        f = run_facts(fixture(deny=('/v1.0/identity/conditionalAccess',)))
+        self.assertEqual(f['ca']['status'], 'denied')
+        ch = {c['control_id']: c for c in rules.evaluate(f)}
+        for i in ('CA-01', 'CA-02', 'CA-03', 'CA-04', 'CA-05', 'IDN-03'):
+            self.assertEqual(ch[i]['result'], 'not_assessed', i)
+
+    def test_missing_signin_activity_not_assessed(self):
+        f = run_facts(fixture())
+        f['users']['data']['sign_in_activity'] = False
+        ch = {c['control_id']: c for c in rules.evaluate(f)}
+        self.assertEqual(ch['IDN-04']['result'], 'not_assessed')
+        self.assertEqual(ch['LIC-02']['result'], 'not_assessed')
+
+    def test_unavailable_audit_not_pass(self):
+        f = run_facts(fixture(deny=('/v1.0/auditLogs',)))
+        self.assertEqual(f['audit']['status'], 'unavailable')
+        self.assertEqual({c['control_id']: c for c in rules.evaluate(f)}['OBS-01']['result'], 'not_assessed')
+
+    def test_truncation_noted(self):
+        f = run_facts(fixture())
+        f['devices']['truncated'] = True
+        self.assertIn('lower bound', {c['control_id']: c for c in rules.evaluate(f)}['DEV-01']['observed'])
+
+    def test_rule_exception_is_not_a_pass(self):
+        f = run_facts(fixture())
+        f['devices']['data'] = {'items': [{'bad': 1}]}
+        self.assertEqual({c['control_id']: c for c in rules.evaluate(f)}['DEV-01']['result'], 'not_assessed')
+
+    def test_coverage_denominators_and_no_composite(self):
+        cov = rules.coverage(list(self.checks.values()))
+        t = cov['total']
+        self.assertEqual(t['passed'] + t['gap'] + t['not_applicable'] + t['not_assessed'], len(cat.CONTROLS))
+        self.assertNotIn('score', json.dumps(cov).lower())
+        self.assertIn('not counted as passes', t['note'])
+
+    def test_subsidiaries(self):
+        s = {x['subsidiary']: x for x in rules.by_subsidiary(self.facts)}
+        self.assertEqual(set(s), {'Sub A', 'Sub B', 'Sub C', '(unattributed)'})
+        self.assertEqual(sum(x['users'] for x in s.values()), 21)
+
+    def test_deterministic(self):
+        a = rules.evaluate(self.facts, ref=dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc))
+        b = rules.evaluate(self.facts, ref=dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc))
+        self.assertEqual(a, b)
+
+
+class Store(unittest.TestCase):
+    def setUp(self):
+        os.environ.pop('CCC_M365_KEY', None)
+
+    def test_customer_isolation(self):
+        a, b = st.create('Cust A', 'x'), st.create('Cust B', 'x')
+        st.save_run(a['id'], {'id': 'aaaaaaaaaa', 'status': 'completed'})
+        with self.assertRaises(ValueError):
+            st.get_run(b['id'], 'aaaaaaaaaa')
+        with self.assertRaises(ValueError):
+            st.cdir('../../etc')
+
+    def test_secret_refused_without_key(self):
+        c = st.create('C', 'x')
+        with self.assertRaises(PermissionError):
+            svc.connect_app(c['id'], 'x', TID, 'app', 'secret-value', '2027-01-01')
+
+    def test_secret_sealed_and_never_public(self):
+        os.environ['CCC_M365_KEY'] = Fernet.generate_key().decode()
+        c = st.create('C2', 'x')
+        out = svc.connect_app(c['id'], 'x', TID, 'app', 'secret-value', '2027-01-01')
+        self.assertNotIn('secret-value', json.dumps(out))
+        raw = (st.cdir(c['id']) / 'customer.json').read_text()
+        self.assertNotIn('secret-value', raw)
+        self.assertNotIn('secret-value', json.dumps(st.audit_log(c['id'])))
+
+    def test_invitation_hashed_expiry_single_use(self):
+        c = st.create('C3', 'x')
+        tok = st.invite(c['id'], 'x', 1)
+        self.assertNotIn(tok, (st.root() / 'invitations.json').read_text())
+        self.assertEqual(st.check_invite(tok)[1], '')
+        self.assertTrue(st.use_invite(tok))
+        self.assertFalse(st.use_invite(tok))
+        self.assertIn('already', st.check_invite(tok)[1])
+        self.assertIn('not valid', st.check_invite('nope')[1])
+        t2 = st.invite(c['id'], 'x', 1)
+        inv = json.loads((st.root() / 'invitations.json').read_text())
+        for v in inv.values():
+            v['expires'] = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1)).isoformat()
+        (st.root() / 'invitations.json').write_text(json.dumps(inv))
+        self.assertIn('expired', st.check_invite(t2)[1])
+
+    def test_audit_redacts_secrets(self):
+        c = st.create('C4', 'x')
+        st.audit(c['id'], 'x', 'e', access_token='abc', client_secret='def', note='ok')
+        r = json.dumps(st.audit_log(c['id']))
+        self.assertNotIn('abc', r)
+        self.assertNotIn('def', r)
+        self.assertIn('ok', r)
+
+    def test_delete_evidence_and_revoke_are_independent(self):
+        os.environ['CCC_M365_KEY'] = Fernet.generate_key().decode()
+        c = st.create('C5', 'x')
+        svc.connect_app(c['id'], 'x', TID, 'app', 'sss', '2027-01-01')
+        st.save_run(c['id'], {'id': 'bbbbbbbbbb', 'status': 'completed'})
+        st.delete_evidence(c['id'], 'x')
+        self.assertEqual(st.runs(c['id']), [])
+        self.assertTrue(st.get(c['id'])['sealed'])                      # access untouched
+        st.save_run(c['id'], {'id': 'cccccccccc', 'status': 'completed'})
+        st.revoke_access(c['id'], 'x')
+        self.assertFalse(st.get(c['id'])['sealed'])
+        self.assertEqual(len(st.runs(c['id'])), 1)                      # evidence untouched
+        self.assertTrue(any(e['event'] == 'access_revoked' for e in st.audit_log(c['id'])))
+
+
+class Service(unittest.TestCase):
+    def _run(self, opener, tid=TID, bound=''):
+        c = st.create('Run ' + str(time.time()), 'x', tenant_id=bound)
+        cid = c['id']
+        cust = st.get(cid)
+        cust['option'] = 'A'
+        st.put(cust)
+        rid = 'dddddddddd'
+        st.save_run(cid, {'id': rid, 'customer_id': cid, 'started': st.now(), 'option': 'A', 'tenant_id': bound, 'tenant_name': '', 'ruleset': rules.RULESET_VERSION, 'facts': {}, 'checks': [], 'summary': {}, 'progress': {}})
+        import threading
+        ev = threading.Event()
+        orig = svc.Graph
+        svc.Graph = lambda get, cancelled=None: gr.Graph(get, opener=opener, sleep=lambda s: None, cancelled=cancelled or (lambda: False))
+        try:
+            svc._work(cid, rid, lambda: 'tok', 'x', ev)
+        finally:
+            svc.Graph = orig
+        return cid, rid
+
+    def test_full_run_and_exports(self):
+        cid, rid = self._run(fixture())
+        r = st.get_run(cid, rid)
+        self.assertEqual(r['status'], 'completed')                         # every collector returned; planned controls stay not assessed
+        self.assertEqual(r['tenant_name'], 'Fixture Group')
+        self.assertEqual(r['summary']['total']['total'], len(cat.CONTROLS))
+        x = svc.export_xlsx(cid, rid)
+        from openpyxl import load_workbook
+        wb = load_workbook(io.BytesIO(x))
+        n = sum(1 for _ in wb['Checks'].iter_rows(min_row=2))
+        self.assertEqual(n, len(cat.CONTROLS))
+        self.assertEqual(wb['Summary']['B9'].value, r['summary']['total']['assessed'])            # report matches the stored run
+        self.assertTrue(svc.export_pdf(cid, rid).startswith(b'%PDF'))
+
+    def test_wrong_tenant_rejected(self):
+        cid, rid = self._run(fixture(), bound='99999999-0000-0000-0000-000000000000')
+        r = st.get_run(cid, rid)
+        self.assertEqual(r['status'], 'failed')
+        self.assertIn('different tenant', r['error'])
+        self.assertEqual(r['checks'], [])
+
+    def test_tenant_is_bound_on_first_run(self):
+        cid, rid = self._run(fixture())
+        self.assertEqual(st.get(cid)['tenant_id'], TID)
+
+    def test_partial_collection_is_labelled(self):
+        cid, rid = self._run(fixture(deny=('/v1.0/deviceManagement',)))
+        r = st.get_run(cid, rid)
+        self.assertEqual(r['status'], 'completed_with_gaps')
+        self.assertEqual(r['collectors']['devices']['status'], 'denied')
+        self.assertEqual({c['control_id']: c for c in r['checks']}['DEV-01']['result'], 'not_assessed')
+
+    def test_resume_keeps_ok_collectors(self):
+        cid, rid = self._run(fixture(deny=('/v1.0/deviceManagement',)))
+        calls = fixture()
+        import threading
+        orig = svc.Graph
+        svc.Graph = lambda get, cancelled=None: gr.Graph(get, opener=calls, sleep=lambda s: None)
+        try:
+            svc._work(cid, rid, lambda: 't', 'x', threading.Event())
+        finally:
+            svc.Graph = orig
+        paths = {u.split('?')[0] for _, u in calls.calls}
+        self.assertFalse(any(p.endswith('/users') for p in paths))        # not re-collected
+        self.assertEqual(st.get_run(cid, rid)['collectors']['devices']['status'], 'ok')
+
+    def test_drift_and_plan(self):
+        cid, r1 = self._run(fixture(deny=('/v1.0/deviceManagement',)))
+        c = st.get(cid)
+        rid2 = 'eeeeeeeeee'
+        r = st.get_run(cid, r1)
+        st.save_run(cid, {**r, 'id': rid2, 'started': '9999', 'checks': [dict(x, result='gap' if x['control_id'] == 'IDN-02' else x['result']) for x in r['checks']]})
+        d = svc.drift(cid)
+        self.assertTrue(d['available'])
+        self.assertTrue(any(x['control_id'] == 'IDN-02' for x in d['changes']))
+        p = svc.plan(st.get_run(cid, r1), {})
+        self.assertTrue(all(x['owner'] == '' for x in p))                  # owners are never guessed
+        self.assertTrue(all(x['window_days'] == 30 for x in p if x['severity'] == 'High'))
+
+    def test_practical_test_needs_evidence(self):
+        c = st.create('T', 'x')
+        with self.assertRaises(ValueError):
+            svc.record_test(c['id'], 'x', 'T1', 'as_expected', 'ok', '')
+        self.assertEqual(svc.record_test(c['id'], 'x', 'T2', 'not_run', '', '')['outcome'], 'not_run')
+
+    def test_option_b_not_configured_is_explicit(self):
+        for k in ('CCC_M365_CLIENT_ID', 'CCC_M365_CLIENT_SECRET', 'CCC_PUBLIC_URL', 'CCC_M365_KEY'):
+            os.environ.pop(k, None)
+        c = st.create('B', 'x')
+        with self.assertRaises(ValueError) as e:
+            svc.new_invitation(c['id'], 'x', 24, '')
+        self.assertIn('CCC_M365_CLIENT_ID', str(e.exception))
+
+    def test_callback_rejects_unknown_state_and_denied_consent(self):
+        with self.assertRaises(ValueError):
+            svc.finish_connect({'state': 'forged', 'code': 'x'})
+        c = st.create('D', 'x')
+        tok = st.invite(c['id'], 'x', 1)
+        svc.FLOWS['s1'] = {'flow': {}, 'inv': tok, 'exp': time.time() + 60}
+        with self.assertRaises(ValueError) as e:
+            svc.finish_connect({'state': 's1', 'error': 'access_denied', 'error_description': 'declined'})
+        self.assertIn('Nothing was collected', str(e.exception))
+        self.assertTrue(any(x['event'] == 'consent_denied' for x in st.audit_log(c['id'])))
+        self.assertEqual(st.check_invite(tok)[1], '')                      # denied consent does not burn the invitation
+
+    def test_readiness_reads_scopes(self):
+        import base64
+        p = base64.urlsafe_b64encode(json.dumps({'scp': 'User.Read.All Policy.Read.All', 'tid': TID}).encode()).decode().rstrip('=')
+        r = svc.readiness('a.' + p + '.c')
+        d = {x['collector']: x['present'] for x in r['collectors']}
+        self.assertTrue(d['ca'])
+        self.assertFalse(d['devices'])
+
+
+class Catalogue(unittest.TestCase):
+    def test_matrix_complete(self):
+        for c in cat.CONTROLS:
+            for k in ('id', 'endpoint', 'scopes', 'roles', 'admin_consent', 'licence', 'period', 'limitations', 'fallback', 'guidance', 'guidance_version', 'delegated', 'application', 'status'):
+                self.assertIn(k, c, c['id'])
+        self.assertEqual(len({c['id'] for c in cat.CONTROLS}), len(cat.CONTROLS))
+        self.assertTrue(all(not s.endswith('ReadWrite.All') and 'Write' not in s for c in cat.CONTROLS for s in c['scopes']))   # no write scopes
+
+
+if __name__ == '__main__':
+    unittest.main()
+
+
+class Http(unittest.TestCase):
+    """Real HTTP round trip through the installed routes with a stub handler (session = header X-User)."""
+    @classmethod
+    def setUpClass(cls):
+        import http.server
+        import threading
+        import m365_page
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def _user(self): return self.headers.get('X-User') or None
+            def send(self, code, body, ctype='application/json'):
+                d = json.dumps(body).encode(); self.send_response(code); self.send_header('Content-Type', ctype); self.send_header('Content-Length', str(len(d))); self.end_headers(); self.wfile.write(d)
+            def send_raw(self, code, data, ctype, cache=''):
+                self.send_response(code); self.send_header('Content-Type', ctype); self.send_header('Content-Length', str(len(data))); self.end_headers(); self.wfile.write(data)
+            def do_GET(self): self.send(404, {'error': 'nf'})
+            def do_POST(self): self.send(404, {'error': 'nf'})
+            def log_message(self, *a): pass
+        m365_page.install(H)
+        cls.srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H)
+        cls.port = cls.srv.server_address[1]
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+
+    def req(self, path, body=None, user='a@x.com', origin=None):
+        import urllib.request
+        h = {'X-User': user} if user else {}
+        if origin:
+            h['Origin'] = origin
+        r = urllib.request.Request(f'http://127.0.0.1:{self.port}{path}', data=json.dumps(body).encode() if body is not None else None, headers=h)
+        try:
+            with urllib.request.urlopen(r) as x:
+                return x.status, x.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+
+    def test_requires_sign_in_and_origin(self):
+        self.assertEqual(self.req('/ai/m365/state', user=None)[0], 401)
+        self.assertEqual(self.req('/ai/m365/customer', {'name': 'x'}, user=None)[0], 401)
+        self.assertEqual(self.req('/ai/m365/customer', {'name': 'x'}, origin='https://evil.example')[0], 403)
+
+    def test_customer_flow_and_no_raw_facts(self):
+        code, b = self.req('/ai/m365/customer', {'name': 'HTTP Co'})
+        cid = json.loads(b)['id']
+        self.assertEqual(self.req('/ai/m365/customer?id=' + cid)[0], 200)
+        self.assertEqual(self.req('/ai/m365/customer?id=../../etc')[0], 400)
+        st.save_run(cid, {'id': 'ffffffffff', 'status': 'completed', 'facts': {'users': {'data': 'SECRETFACT'}}, 'checks': [], 'summary': {}})
+        code, b = self.req(f'/ai/m365/run?cid={cid}&id=ffffffffff')
+        self.assertEqual(code, 200)
+        self.assertNotIn(b'SECRETFACT', b)
+
+    def test_public_invite_page_and_replay(self):
+        c = st.create('Invite Co', 'x')
+        tok = st.invite(c['id'], 'x', 1)
+        code, b = self.req('/m365-connect?t=' + tok, user=None)
+        self.assertEqual(code, 200)
+        self.assertIn(b'Invite Co', b)
+        self.assertIn(b'does not read email', b.lower())
+        code, b = self.req('/m365-connect?t=bogus', user=None)
+        self.assertEqual(code, 400)
+        code, b = self.req('/m365/callback?state=forged&code=1', user=None)
+        self.assertEqual(code, 400)
+
+    def test_page_served(self):
+        code, b = self.req('/m365-assessment')
+        self.assertEqual(code, 200)
+        self.assertIn(b'Security, Governance and Audit', b)

@@ -1,0 +1,398 @@
+"""Deterministic, versioned rules. A rule reads only collected facts and returns an observation; it never calls a model and never guesses.
+A collector that is not ok/partial makes every control that depends on it NOT ASSESSED with the reason (never a pass). Result and evidence type are kept separate.
+Results: passed | gap | not_applicable | not_assessed.  Evidence types: configuration | activity | customer_stated | tested."""
+import datetime as dt
+import m365_catalog as cat
+
+RULESET_VERSION = '2026.11.1'
+STALE_DAYS = 90
+GA_MIN, GA_MAX = 2, 5
+CAP = 200
+
+
+def _d(s):
+    try:
+        return dt.datetime.fromisoformat(str(s).replace('Z', '+00:00'))
+    except Exception:
+        return None
+
+
+def _age(s, ref):
+    d = _d(s)
+    return (ref - d).days if d else None
+
+
+def _items(f, k):
+    return ((f.get(k) or {}).get('data') or {}).get('items') or []
+
+
+def R(result, observed, ev='configuration', num=None, den=None, items=None, impact='', rec='', extra=None):
+    o = {'result': result, 'evidence_type': ev, 'observed': observed, 'numerator': num, 'denominator': den, 'items': (items or [])[:CAP], 'items_total': len(items or []), 'impact': impact, 'recommendation': rec}
+    o.update(extra or {})
+    return o
+
+
+def pct(a, b):
+    return round(100 * a / b, 1) if b else None
+
+
+def users_members(f):
+    return [u for u in _items(f, 'users') if u['type'] == 'Member' and u['enabled']]
+
+
+def r_org_attribution(f, ref):
+    m = users_members(f)
+    n = sum(1 for u in m if u['company'] or u['dept'])
+    p = pct(n, len(m))
+    un = [u['upn'] for u in m if not (u['company'] or u['dept'])]
+    if not m:
+        return R('not_applicable', 'No enabled member users returned.')
+    return R('passed' if p >= 90 else 'gap', f'{n} of {len(m)} enabled members ({p}%) carry a company name or department.', num=n, den=len(m), items=un,
+             impact='Without subsidiary attribution the group view cannot be split by subsidiary.', rec='Populate companyName per user, or supply a subsidiary mapping per group.')
+
+
+def r_org_facts(f, ref):
+    o = f['org']['data']
+    return R('passed', f"Tenant {o.get('name')}: {len(o.get('domains') or [])} verified domains. Single tenant observed; multi-tenant status of other subsidiaries must be confirmed by the customer.", ev='configuration',
+             extra={'info': o})
+
+
+def r_mfa_admins(f, ref):
+    a = [x for x in _items(f, 'mfa') if x['admin']]
+    bad = [x['upn'] for x in a if not x['mfa']]
+    if not a:
+        return R('not_assessed', 'The registration report returned no administrator rows.')
+    return R('passed' if not bad else 'gap', f'{len(a) - len(bad)} of {len(a)} administrators have MFA registered.', num=len(a) - len(bad), den=len(a), items=bad,
+             impact='An administrator without MFA is a single-password path to full tenant control.', rec='Register MFA for every administrator and enforce it with Conditional Access.')
+
+
+def r_mfa_users(f, ref):
+    a = [x for x in _items(f, 'mfa') if x['type'] != 'guest']
+    bad = [x['upn'] for x in a if not x['mfa']]
+    p = pct(len(a) - len(bad), len(a))
+    return R('passed' if p is not None and p >= 95 else 'gap', f'{len(a) - len(bad)} of {len(a)} member users ({p}%) have MFA registered. Registration is not enforcement.', num=len(a) - len(bad), den=len(a), items=bad,
+             impact='Unregistered users cannot meet an MFA requirement and are the usual exclusion request.', rec='Run a registration campaign; then require MFA via Conditional Access.')
+
+
+def _on(f):
+    return [p for p in _items(f, 'ca') if p['state'] == 'enabled']
+
+
+def r_legacy_auth(f, ref):
+    ok = [p['name'] for p in _on(f) if 'All' in p['inc_users'] and 'block' in p['grant'] and set(p['client_apps']) & {'exchangeActiveSync', 'other'} and not set(p['client_apps']) & {'browser', 'mobileAppsAndDesktopClients'}]
+    sd = (f.get('secdef') or {}).get('data', {}).get('isEnabled')
+    if ok:
+        return R('passed', f'Enabled policy blocks legacy authentication clients for all users: {", ".join(ok)}.', items=ok)
+    if sd:
+        return R('passed', 'Security defaults are on (they block legacy authentication).')
+    return R('gap', 'No enabled policy blocking legacy authentication for all users was found, and security defaults are off.', impact='Legacy protocols bypass MFA.', rec='Create a Conditional Access policy that blocks legacy authentication clients.')
+
+
+def r_guests_inactive(f, ref):
+    u = _items(f, 'users')
+    if not (f['users']['data'].get('sign_in_activity')):
+        return R('not_assessed', 'Sign-in activity was not returned (needs AuditLog.Read.All and Entra ID P1 or P2).')
+    g = [x for x in u if x['type'] == 'Guest']
+    old = [x['upn'] for x in g if (_age(x['last_any'], ref) or 9999) > STALE_DAYS]
+    return R('passed' if not old else 'gap', f'{len(old)} of {len(g)} guests show no sign-in for {STALE_DAYS} days or have never signed in.', ev='activity', num=len(g) - len(old), den=len(g), items=old,
+             impact='Stale guests keep access to shared data without an owner.', rec='Run an access review on guests and remove those without a business owner.')
+
+
+def r_members_inactive(f, ref):
+    if not f['users']['data'].get('sign_in_activity'):
+        return R('not_assessed', 'Sign-in activity was not returned (needs AuditLog.Read.All and Entra ID P1 or P2).')
+    m = users_members(f)
+    old = [x['upn'] for x in m if (_age(x['last_any'], ref) or 9999) > STALE_DAYS and (_age(x['created'], ref) or 0) > STALE_DAYS]
+    return R('passed' if len(old) <= 0.02 * max(len(m), 1) else 'gap', f'{len(old)} of {len(m)} enabled members have no sign-in for {STALE_DAYS} days.', ev='activity', num=len(m) - len(old), den=len(m), items=old,
+             impact='Leavers and unused accounts are a standing attack surface and wasted licences.', rec='Compare against HR leaver data, disable or remove confirmed leavers.')
+
+
+def r_baseline(f, ref):
+    sd = f['secdef']['data'].get('isEnabled')
+    ca = [p for p in _on(f) if 'mfa' in p['grant'] or p['auth_strength']]
+    if sd or ca:
+        return R('passed', 'Security defaults are on.' if sd else f'{len(ca)} enabled Conditional Access policy requires MFA.')
+    return R('gap', 'Security defaults are off and no enabled Conditional Access policy requires MFA.', impact='No baseline identity protection.', rec='Enable security defaults or enforce MFA with Conditional Access.')
+
+
+def r_risk(f, ref):
+    p = [x['name'] for x in _on(f) if x['sign_in_risk'] or x['user_risk']]
+    return R('passed' if p else 'gap', f'{len(p)} enabled policies use sign-in or user risk.' if p else 'No enabled policy uses sign-in or user risk (needs Entra ID P2).', items=p,
+             impact='Risky sign-ins are not challenged automatically.', rec='Add risk-based policies if licensed.')
+
+
+def r_tenant(f, ref):
+    a = f['authz']['data']
+    d = a.get('defaultUserRolePermissions') or {}
+    issues = []
+    if d.get('allowedToCreateApps'):
+        issues.append('Users can register applications.')
+    if d.get('allowedToCreateTenants'):
+        issues.append('Users can create tenants.')
+    if (a.get('allowInvitesFrom') or '') == 'everyone':
+        issues.append('Everyone, including guests, can invite guests.')
+    if a.get('allowedToUseSSPR') is False:
+        pass
+    return R('passed' if not issues else 'gap', 'Tenant defaults restrict app registration, tenant creation and invitations.' if not issues else ' '.join(issues), items=issues,
+             impact='Open defaults let any user create apps or invite external users.', rec='Restrict app registration and guest invitation to defined roles.')
+
+
+def r_ca_inventory(f, ref):
+    p = _items(f, 'ca')
+    on = _on(f)
+    rep = [x['name'] for x in p if x['state'] == 'enabledForReportingButNotEnforced']
+    off = [x['name'] for x in p if x['state'] == 'disabled']
+    obs = f'{len(p)} policies: {len(on)} enabled, {len(rep)} report-only, {len(off)} disabled.'
+    return R('passed' if on else 'gap', obs, num=len(on), den=len(p), items=rep + off, impact='Report-only and disabled policies do not protect anything.', rec='Review report-only policies and enforce or remove them.')
+
+
+def r_ca_mfa_all(f, ref):
+    p = [x['name'] for x in _on(f) if 'All' in x['inc_users'] and ('All' in x['inc_apps']) and ('mfa' in x['grant'] or x['auth_strength'])]
+    return R('passed' if p else 'gap', f'Enabled policy requiring MFA for all users and apps: {", ".join(p)}.' if p else 'No enabled policy requires MFA for all users on all cloud apps.', items=p,
+             impact='MFA is not enforced uniformly.', rec='Require MFA for all users and all apps; document narrow exclusions.')
+
+
+def r_ca_mfa_admins(f, ref):
+    p = [x['name'] for x in _on(f) if (x['inc_roles'] or 'All' in x['inc_users']) and ('mfa' in x['grant'] or x['auth_strength'])]
+    return R('passed' if p else 'gap', f'Enabled policy requiring MFA covering administrators: {", ".join(p)}.' if p else 'No enabled policy requiring MFA for administrator roles was found.', items=p,
+             impact='Administrator sign-ins are not forced through MFA.', rec='Require phishing-resistant MFA for administrator roles.')
+
+
+def r_ca_device(f, ref):
+    p = [x['name'] for x in _on(f) if 'compliantDevice' in x['grant'] or 'domainJoinedDevice' in x['grant']]
+    return R('passed' if p else 'gap', f'Enabled policies requiring a compliant or joined device: {", ".join(p)}.' if p else 'No enabled policy requires a compliant or joined device for access to company data.', items=p,
+             impact='An unmanaged or non-compliant laptop can reach company data.', rec='Require a compliant device for Microsoft 365 apps.')
+
+
+def r_ca_exclusions(f, ref):
+    ex = [{'policy': x['name'], 'users': len(x['exc_users']), 'groups': len(x['exc_groups']), 'roles': len(x['exc_roles'])} for x in _on(f) if x['exc_users'] or x['exc_groups'] or x['exc_roles']]
+    return R('passed' if not ex else 'gap', f'{len(ex)} enabled policies have exclusions (ownership and expiry per exception are not held in Graph).', items=ex, ev='configuration',
+             impact='Each exclusion is an untested path around the control.', rec='Record an owner and an expiry date for every exclusion, and review them.')
+
+
+def _priv(f):
+    return [x for x in _items(f, 'role_assign') if x['privileged']]
+
+
+def r_ga_count(f, ref):
+    ga = {x['id'] for x in _items(f, 'role_assign') if x['template'] == '62e90394-69f5-4237-9190-012177145e10' and x['type'] == 'user'}
+    n = len(ga)
+    return R('passed' if GA_MIN <= n <= GA_MAX else 'gap', f'{n} users hold Global Administrator directly (target {GA_MIN} to {GA_MAX}).', num=n, den=None, impact='Too many Global Administrators widens the blast radius; fewer than two risks lock-out.',
+             rec='Reduce to the smallest number that keeps break-glass cover.')
+
+
+def r_pim(f, ref):
+    perm = _priv(f)
+    elig = _items(f, 'role_elig')
+    return R('passed' if len(elig) >= len(perm) and elig else 'gap', f'{len(perm)} permanent privileged assignments vs {len(elig)} eligible assignments.', num=len(elig), den=len(elig) + len(perm),
+             impact='Permanent standing privilege stays exposed all day.', rec='Move permanent assignments to eligible with approval and time limits (needs Entra ID P2).')
+
+
+def r_priv_nonusers(f, ref):
+    g = [f"{x['name'] or x['id']} ({x['role']})" for x in _priv(f) if x['type'] == 'user' and (x.get('user_type') == 'Guest')]
+    sp = [f"{x['name'] or x['id']} ({x['role']})" for x in _priv(f) if x['type'] == 'servicePrincipal']
+    return R('passed' if not (g or sp) else 'gap', f'{len(g)} guests and {len(sp)} service principals hold privileged roles.', items=g + sp, impact='External or non-human identities with privileged roles are rarely reviewed.',
+             rec='Confirm each is required, owned and reviewed.')
+
+
+def r_access_reviews(f, ref):
+    n = len(_items(f, 'access_reviews'))
+    return R('passed' if n else 'gap', f'{n} access review definitions exist.', num=n, impact='No recurring review of who still needs access.', rec='Create reviews for guests, privileged roles and critical groups.')
+
+
+def r_risky_grants(f, ref):
+    g = [x for x in _items(f, 'grants') if x['consent_type'] == 'AllPrincipals' and set(x['scopes']) & HIGH_D]
+    return R('passed' if not g else 'gap', f'{len(g)} tenant-wide delegated grants include high-risk scopes.', items=[{'client': x['client'], 'scopes': sorted(set(x['scopes']) & HIGH_D)} for x in g],
+             impact='A tenant-wide grant lets one app act as any user for those scopes.', rec='Review each grant and revoke what is not needed.')
+
+
+def r_app_credentials(f, ref):
+    out = []
+    for a in _items(f, 'apps'):
+        for c in a['secrets']:
+            d = _d(c['end'])
+            if d and d < ref:
+                out.append(f"{a['name']}: secret expired {c['end'][:10]}")
+            elif d and (d - ref).days > 730:
+                out.append(f"{a['name']}: secret valid more than 2 years")
+    return R('passed' if not out else 'gap', f'{len(out)} application credentials are expired or longer than 2 years.', items=out, impact='Expired credentials break integrations; long-lived ones are a standing secret.', rec='Rotate secrets, prefer certificates or federated credentials.')
+
+
+def r_app_owners(f, ref):
+    a = _items(f, 'apps')
+    bad = [x['name'] for x in a if not x['owners']]
+    return R('passed' if not bad else 'gap', f'{len(bad)} of {len(a)} app registrations have no owner.', num=len(a) - len(bad), den=len(a), items=bad, impact='Nobody accountable for the app.', rec='Assign at least two owners.')
+
+
+def r_app_risky(f, ref):
+    bad = [{'app': x['name'], 'permissions': x['risky_app_perms']} for x in _items(f, 'apps') if x['risky_app_perms']]
+    return R('passed' if not bad else 'gap', f'{len(bad)} app registrations request high-risk application permissions (requested, not necessarily consented).', items=bad,
+             impact='High-privilege app permissions act without a signed-in user.', rec='Confirm need, scope down, and review consent.')
+
+
+def r_dev_compliance(f, ref):
+    d = _items(f, 'devices')
+    if not d:
+        return R('not_applicable', 'Intune returned no managed devices.')
+    bad = [x['name'] for x in d if x['state'] != 'compliant']
+    return R('passed' if not bad else 'gap', f'{len(d) - len(bad)} of {len(d)} managed devices ({pct(len(d) - len(bad), len(d))}%) are compliant. Unmanaged devices are not visible here.', num=len(d) - len(bad), den=len(d), items=bad,
+             impact='Non-compliant devices should be blocked from company data.', rec='Fix or block non-compliant devices through Conditional Access.')
+
+
+def r_dev_enc(f, ref):
+    d = [x for x in _items(f, 'devices') if x['os'] and x['os'].lower().startswith('windows')]
+    if not d:
+        return R('not_applicable', 'No managed Windows devices.')
+    bad = [x['name'] for x in d if not x['enc']]
+    return R('passed' if not bad else 'gap', f'{len(d) - len(bad)} of {len(d)} Windows devices report disk encryption.', num=len(d) - len(bad), den=len(d), items=bad, impact='A lost laptop exposes data.', rec='Enforce BitLocker through Intune.')
+
+
+def r_dev_stale(f, ref):
+    d = _items(f, 'devices')
+    bad = [x['name'] for x in d if (_age(x['sync'], ref) or 9999) > 30]
+    return R('passed' if not bad else 'gap', f'{len(bad)} of {len(d)} managed devices have not synced for 30 days.', ev='activity', num=len(d) - len(bad), den=len(d), items=bad, impact='Compliance data on stale devices cannot be trusted.', rec='Retire or re-enrol stale devices.')
+
+
+def r_dev_policies(f, ref):
+    p = _items(f, 'compliance')
+    t = sorted({x['type'] for x in p})
+    return R('passed' if p else 'gap', f'{len(p)} compliance policies ({", ".join(t) or "none"}).', num=len(p), impact='Without a compliance policy no device can be judged compliant.', rec='Create compliance policies per platform.')
+
+
+def r_spo(f, ref):
+    s = f['spo']['data']
+    cap = s.get('sharingCapability')
+    bad = cap in ('externalUserAndGuestSharing',)
+    return R('gap' if bad else 'passed', f'Tenant SharePoint external sharing capability: {cap}. Site-level sharing links and permissions are not collected in this release.', extra={'sharingCapability': cap},
+             impact='Anyone-link style sharing allows access without sign-in.' if bad else '', rec='Limit external sharing to existing guests or specific people; review site overrides.')
+
+
+def r_hybrid(f, ref):
+    o = f['org']['data']
+    if not o.get('sync_enabled'):
+        return R('not_applicable', 'Directory synchronisation is not enabled.')
+    a = _age(o.get('last_sync'), ref)
+    return R('passed' if a is not None and a <= 1 else 'gap', f'Directory sync last ran {o.get("last_sync")} ({a} days ago).', ev='activity', impact='Stale sync means leavers and changes do not reach the cloud.', rec='Check the sync service.')
+
+
+def r_audit(f, ref):
+    a = f['audit']['data']
+    return R('passed' if a.get('directory_audit') and a.get('sign_ins') else 'gap', f'Directory audit events available: {a.get("directory_audit")}; sign-in logs available: {a.get("sign_ins")}. Purview Audit (file and sharing events) is a separate source and is not tested here.',
+             ev='activity', impact='You cannot prove what happened without the logs.', rec='Confirm retention and who receives alerts; test Purview Audit separately.')
+
+
+def r_lic_unassigned(f, ref):
+    s = [x for x in _items(f, 'skus') if x['status'] == 'Enabled' and x['purchased'] > 0]
+    sp = [f"{x['part']}: {x['purchased'] - x['consumed']} unassigned of {x['purchased']}" for x in s if (x['purchased'] - x['consumed']) / x['purchased'] > 0.1]
+    return R('passed' if not sp else 'gap', f'{len(sp)} of {len(s)} subscriptions have more than 10% unassigned seats.', items=sp, impact='Paid licences not in use.', rec='Reduce at renewal or reassign.', extra={'worksheet': [{k: x[k] for k in ('part', 'purchased', 'consumed', 'suspended', 'warning')} for x in s]})
+
+
+def r_lic_inactive(f, ref):
+    if not f['users']['data'].get('sign_in_activity'):
+        return R('not_assessed', 'Sign-in activity was not returned, so licence use cannot be compared with activity.')
+    u = [x for x in users_members(f) if x['skus'] and (_age(x['last_any'], ref) or 9999) > STALE_DAYS]
+    return R('passed' if not u else 'gap', f'{len(u)} licensed enabled members have no sign-in for {STALE_DAYS} days.', ev='activity', items=[x['upn'] for x in u], impact='Licences held by inactive accounts.', rec='Confirm leavers and reclaim.')
+
+
+def r_lic_overlap(f, ref):
+    return R('not_assessed', 'Overlap needs a mapping of service plans to products that this release does not hold; the licence worksheet is exported for manual review.')
+
+
+SEC_PLANS = ('AAD_PREMIUM_P2', 'AAD_PREMIUM', 'INTUNE_A', 'WINDEFATP', 'ATP_ENTERPRISE', 'MIP_S_CLP1', 'M365_ADVANCED_AUDIT')
+
+
+def r_lic_security(f, ref):
+    have = sorted({p for s in _items(f, 'skus') if s['status'] == 'Enabled' and s['purchased'] > 0 for p in s['plans'] if p in SEC_PLANS})
+    cfg = {'AAD_PREMIUM_P2': any(x['sign_in_risk'] or x['user_risk'] for x in _on(f)) if 'ca' in f and f['ca']['status'] in ('ok', 'partial') else None,
+           'INTUNE_A': bool(_items(f, 'compliance')) if 'compliance' in f and f['compliance']['status'] in ('ok', 'partial') else None}
+    un = [k for k in have if cfg.get(k) is False]
+    return R('passed' if not un else 'gap', f'Security licences held: {", ".join(have) or "none"}. Licensed but not evidenced as configured: {", ".join(un) or "none found"}. Only two plans can be cross-checked.', items=un,
+             impact='Paid security features that are not switched on.', rec='Configure or stop paying for them.', extra={'held': have})
+
+
+def r_tests(f, ref):
+    return R('not_assessed', 'No test has been run. Use the Practical validation tab to record an authorised test and its evidence.', ev='tested')
+
+
+RULES = {k[2:]: v for k, v in globals().items() if k.startswith('r_') and callable(v)}
+RULES.update({'baseline_protection': r_baseline, 'risk_policies': r_risk, 'tenant_settings': r_tenant, 'pim_usage': r_pim, 'app_risky_perms': r_app_risky, 'dev_encryption': r_dev_enc,
+              'spo_sharing': r_spo, 'hybrid_sync': r_hybrid, 'audit_available': r_audit, 'lic_unused_security': r_lic_security})
+HIGH_D = {'Directory.ReadWrite.All', 'RoleManagement.ReadWrite.Directory', 'Mail.ReadWrite', 'Mail.Send', 'Files.ReadWrite.All', 'Sites.ReadWrite.All', 'User.ReadWrite.All', 'Application.ReadWrite.All', 'full_access_as_user',
+          'MailboxSettings.ReadWrite', 'Contacts.ReadWrite', 'Chat.ReadWrite.All'}
+NEEDS = {'lic_overlap': [], 'lic_security': [], 'lic_inactive': [], 'lic_unassigned': [], 'tests': [], 'pim_usage': ['role_assign']}
+
+
+def evaluate(facts, ref=None, tenant='', customer=''):
+    """Run every control. Returns a list of check records with all required evidence fields."""
+    ref = ref or dt.datetime.now(dt.timezone.utc)
+    out = []
+    for c in cat.CONTROLS:
+        base = {'control_id': c['id'], 'domain': c['domain'], 'domain_name': c['domain_name'], 'title': c['title'], 'tenant': tenant, 'customer': customer, 'workload': c['collector'] if c.get('collector') else 'Not collected',
+                'expected': c['expected'], 'source_endpoint': c['endpoint'], 'rule': c.get('rule') or '', 'rule_version': RULESET_VERSION, 'severity': c['severity'], 'owner': '', 'prerequisites': c['scopes'], 'limitations': c['limitations'],
+                'evidence_ref': '', 'timestamp': '', 'collection_window': c['period'], 'guidance': c['guidance'], 'fallback': c['fallback']}
+        name = c.get('rule')
+        col = c.get('collector')
+        fn = RULES.get(name) if c['status'] != 'planned' else None
+        if not fn:
+            out.append({**base, 'result': 'not_assessed', 'evidence_type': 'configuration', 'observed': 'Not collected in this release. ' + c['fallback'], 'numerator': None, 'denominator': None, 'items': [], 'items_total': 0, 'impact': '', 'recommendation': c['fallback'],
+                        'reason': 'planned'})
+            continue
+        deps = [col] if col and col != 'manual' else []
+        if name == 'lic_security':
+            deps = ['skus']
+        if name == 'pim_usage':
+            deps = ['role_assign', 'role_elig']
+        if name == 'legacy_auth':
+            deps = ['ca', 'secdef']
+        bad = [d for d in deps if (facts.get(d) or {}).get('status') not in ('ok', 'partial')]
+        if bad:
+            fct = facts.get(bad[0]) or {}
+            why = {'denied': 'Permission or licence missing', 'unavailable': 'Endpoint unavailable', 'error': 'Collector failed', None: 'Collector did not run'}.get(fct.get('status'), 'Collector did not run')
+            out.append({**base, 'result': 'not_assessed', 'evidence_type': 'configuration', 'observed': f"{why}: {fct.get('error') or 'no data'}", 'numerator': None, 'denominator': None, 'items': [], 'items_total': 0, 'impact': '',
+                        'recommendation': 'Grant the listed scopes/roles or licence, then re-run: ' + ', '.join(c['scopes']), 'reason': fct.get('status') or 'not_run', 'timestamp': fct.get('collected_at', ''), 'evidence_ref': f"fact:{bad[0]}"})
+            continue
+        try:
+            r = fn(facts, ref)
+        except Exception as e:  # a rule fault is never a pass
+            r = R('not_assessed', f'Rule error: {type(e).__name__}: {str(e)[:120]}')
+        part = (facts.get(col) or {}).get('truncated')
+        if part:
+            r['observed'] += ' Collection was truncated at the safety limit, so counts are a lower bound.'
+        out.append({**base, **r, 'timestamp': (facts.get(col) or {}).get('collected_at', ''), 'evidence_ref': f'fact:{col}' if col else '', 'reason': 'partial' if part else ''})
+    return out
+
+
+def coverage(checks):
+    """Own coverage, with denominators. Never blended with Microsoft Secure Score and never a composite score."""
+    res = {}
+    for c in checks:
+        d = res.setdefault(c['domain'], {'name': c['domain_name'], 'total': 0, 'passed': 0, 'gap': 0, 'not_applicable': 0, 'not_assessed': 0})
+        d['total'] += 1
+        d[c['result']] += 1
+    tot = {k: sum(d[k] for d in res.values()) for k in ('total', 'passed', 'gap', 'not_applicable', 'not_assessed')}
+    tot['assessed'] = tot['passed'] + tot['gap']
+    tot['note'] = f"{tot['assessed']} of {tot['total']} controls were assessed; {tot['not_assessed']} could not be assessed and are not counted as passes; {tot['not_applicable']} not applicable."
+    return {'domains': res, 'total': tot}
+
+
+def by_subsidiary(facts):
+    """Per-subsidiary view from the directory attribute companyName only. Devices carry no company attribute, so they are not split."""
+    users = _items(facts, 'users')
+    mfa = {x['id']: x for x in _items(facts, 'mfa')}
+    admins = {x['id'] for x in _items(facts, 'role_assign') if x['privileged'] and x['type'] == 'user'}
+    out = {}
+    for u in users:
+        k = u['company'] or '(unattributed)'
+        d = out.setdefault(k, {'subsidiary': k, 'users': 0, 'enabled_members': 0, 'guests': 0, 'mfa_registered': 0, 'mfa_checked': 0, 'privileged': 0})
+        d['users'] += 1
+        if u['type'] == 'Guest':
+            d['guests'] += 1
+        elif u['enabled']:
+            d['enabled_members'] += 1
+            m = mfa.get(u['id'])
+            if m:
+                d['mfa_checked'] += 1
+                d['mfa_registered'] += 1 if m['mfa'] else 0
+        if u['id'] in admins:
+            d['privileged'] += 1
+    return sorted(out.values(), key=lambda x: -x['users'])

@@ -527,6 +527,11 @@ def install(handler_cls):
         waf_assessment.install(handler_cls)
     except Exception:
         logging.warning('waf assessment not installed', exc_info=True)
+    try:                                                  # Microsoft 365 security, governance and audit assessment
+        import m365_page
+        m365_page.install(handler_cls)
+    except Exception:
+        logging.warning('m365 assessment not installed', exc_info=True)
     try:                                                  # Azure services and SKU catalogue
         import azure_catalog
         azure_catalog.install(handler_cls)

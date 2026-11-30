@@ -1,0 +1,157 @@
+"""Microsoft 365 assessment: domains, control catalogue and the permission / feasibility matrix.
+Every control states how it is collected, the least-privileged Graph scopes and Entra roles, whether admin consent and a licence are needed, the data period, the limits and
+the fallback. 'verified' says whether the scope names were confirmed against the current Microsoft Learn page on VERIFIED_ON; the rest must be re-checked before relying on them.
+status: 'implemented' (a real collector and rule exist), 'partial' (some of it is collected), 'planned' (not collected in this release: reported as NOT ASSESSED, never as a pass)."""
+VERIFIED_ON = '2026-11-30'
+LEARN = 'https://learn.microsoft.com/en-us/graph/api/'
+ZT = 'https://learn.microsoft.com/en-us/security/zero-trust/assessment/overview'
+SS = 'https://learn.microsoft.com/en-us/defender-xdr/microsoft-secure-score'
+MDO = 'https://learn.microsoft.com/en-us/defender-office-365/configuration-analyzer-for-security-policies'
+
+DOMAINS = {
+    'A': 'Organisation', 'B': 'Identity', 'C': 'Conditional Access', 'D': 'Privileges and lifecycle', 'E': 'Enterprise applications and effective access',
+    'F': 'Workload identities', 'G': 'Devices', 'H': 'Email', 'I': 'Collaboration and data', 'J': 'Hybrid identity', 'K': 'Power Platform and AI',
+    'L': 'Observability and SecOps', 'M': 'Resilience', 'N': 'Licensing and adoption', 'O': 'Practical validation'}
+
+# Graph endpoints used by collectors, with their documented least-privileged scopes. verified=True means checked on the Learn page named in `doc`.
+ENDPOINTS = {
+    'org': dict(path='/v1.0/organization', scopes=['Organization.Read.All'], roles=['Directory Readers', 'Global Reader'], consent=True, licence='None', verified=False, doc=LEARN + 'organization-list'),
+    'domains': dict(path='/v1.0/domains', scopes=['Domain.Read.All'], roles=['Directory Readers', 'Global Reader'], consent=True, licence='None', verified=False, doc=LEARN + 'domain-list'),
+    'users': dict(path='/v1.0/users?$select=...,signInActivity', scopes=['User.Read.All', 'AuditLog.Read.All'], roles=['Global Reader', 'Reports Reader'], consent=True,
+                  licence='Entra ID P1 or P2 for signInActivity', verified=True, doc=LEARN + 'user-list'),
+    'mfa': dict(path='/v1.0/reports/authenticationMethods/userRegistrationDetails', scopes=['AuditLog.Read.All'], roles=['Reports Reader', 'Security Reader', 'Security Administrator', 'Global Reader'],
+                consent=True, licence='None stated', verified=True, doc=LEARN + 'authenticationmethodsroot-list-userregistrationdetails'),
+    'ca': dict(path='/v1.0/identity/conditionalAccess/policies', scopes=['Policy.Read.All'], roles=['Security Reader', 'Global Reader', 'Conditional Access Administrator', 'Security Administrator'],
+               consent=True, licence='Entra ID P1 to use Conditional Access; API itself states none', verified=True, doc=LEARN + 'conditionalaccessroot-list-policies'),
+    'authz': dict(path='/v1.0/policies/authorizationPolicy', scopes=['Policy.Read.All'], roles=['Security Reader', 'Global Reader'], consent=True, licence='None', verified=False, doc=LEARN + 'authorizationpolicy-get'),
+    'secdef': dict(path='/v1.0/policies/identitySecurityDefaultsEnforcementPolicy', scopes=['Policy.Read.All'], roles=['Security Reader', 'Global Reader'], consent=True, licence='None', verified=False, doc=LEARN + 'identitysecuritydefaultsenforcementpolicy-get'),
+    'role_assign': dict(path='/v1.0/roleManagement/directory/roleAssignments', scopes=['RoleManagement.Read.Directory'], roles=['Directory Readers', 'Global Reader', 'Privileged Role Administrator'],
+                        consent=True, licence='None stated', verified=True, doc=LEARN + 'rbacapplication-list-roleassignments'),
+    'role_elig': dict(path='/v1.0/roleManagement/directory/roleEligibilityScheduleInstances', scopes=['RoleEligibilitySchedule.Read.Directory'], roles=['Global Reader', 'Security Reader', 'Security Operator', 'Security Administrator', 'Privileged Role Administrator'],
+                      consent=True, licence='Entra ID P2 (PIM); not stated on the API page', verified=True, doc=LEARN + 'rbacapplication-list-roleeligibilityscheduleinstances'),
+    'access_reviews': dict(path='/v1.0/identityGovernance/accessReviews/definitions', scopes=['AccessReview.Read.All'], roles=['Global Reader', 'Security Reader', 'Identity Governance Administrator'],
+                           consent=True, licence='Entra ID Governance or P2 for access reviews (not stated on the API page)', verified=True, doc=LEARN + 'accessreviewset-list-definitions'),
+    'apps': dict(path='/v1.0/applications?$expand=owners', scopes=['Application.Read.All'], roles=['Global Reader', 'Directory Readers', 'Application Administrator'], consent=True, licence='None', verified=True, doc=LEARN + 'application-list'),
+    'grants': dict(path='/v1.0/oauth2PermissionGrants', scopes=['Directory.Read.All'], roles=['Global Reader', 'Directory Readers', 'Cloud Application Administrator', 'Application Administrator'],
+                   consent=True, licence='None', verified=True, doc=LEARN + 'serviceprincipal-list-oauth2permissiongrants'),
+    'devices': dict(path='/v1.0/deviceManagement/managedDevices', scopes=['DeviceManagementManagedDevices.Read.All'], roles=['Intune Administrator (read)', 'Global Reader'], consent=True, licence='Intune', verified=True, doc=LEARN + 'intune-devices-manageddevice-list'),
+    'compliance': dict(path='/v1.0/deviceManagement/deviceCompliancePolicies', scopes=['DeviceManagementConfiguration.Read.All'], roles=['Intune Administrator (read)', 'Global Reader'], consent=True, licence='Intune', verified=True, doc=LEARN + 'intune-deviceconfig-devicecompliancepolicy-list'),
+    'skus': dict(path='/v1.0/subscribedSkus', scopes=['LicenseAssignment.Read.All'], roles=['Global Reader', 'Directory Readers'], consent=True, licence='None', verified=True, doc=LEARN + 'subscribedsku-list'),
+    'securescore': dict(path='/v1.0/security/secureScores?$top=1', scopes=['SecurityEvents.Read.All'], roles=['Security Reader', 'Global Reader'], consent=True, licence='None', verified=True, doc=LEARN + 'security-list-securescores'),
+    'audit': dict(path='/v1.0/auditLogs/directoryAudits?$top=1', scopes=['AuditLog.Read.All'], roles=['Reports Reader', 'Security Reader', 'Security Administrator'], consent=True, licence='None stated', verified=True, doc=LEARN + 'directoryaudit-list'),
+    'signins': dict(path='/v1.0/auditLogs/signIns?$top=1', scopes=['AuditLog.Read.All'], roles=['Reports Reader', 'Security Reader', 'Security Administrator'], consent=True, licence='Entra ID P1 or P2 for sign-in logs', verified=False, doc=LEARN + 'signin-list'),
+    'spo': dict(path='/v1.0/admin/sharepoint/settings', scopes=['SharePointTenantSettings.Read.All'], roles=['SharePoint Administrator', 'Global Reader'], consent=True, licence='SharePoint Online',
+                verified=False, doc=LEARN + 'sharepointsettings-get'),
+}
+
+_NA = 'Not collected in this release'
+
+
+def _c(cid, dom, title, expected, ep, status, rule=None, guidance=ZT, limits='', fallback='', sev='Medium', period='Current configuration', delegated=True, app=True, licence=None, extra_scopes=None, extra_roles=None, collector=None):
+    e = ENDPOINTS.get(ep) or {}
+    return {'id': cid, 'domain': dom, 'domain_name': DOMAINS[dom], 'title': title, 'expected': expected, 'guidance': guidance, 'guidance_version': 'Microsoft Learn, checked ' + VERIFIED_ON,
+            'endpoint': e.get('path', ep or _NA), 'delegated': delegated, 'application': app, 'scopes': (e.get('scopes') or []) + (extra_scopes or []), 'roles': (e.get('roles') or []) + (extra_roles or []),
+            'admin_consent': e.get('consent', True), 'licence': licence or e.get('licence', ''), 'period': period, 'limitations': limits, 'fallback': fallback, 'status': status, 'rule': rule or '',
+            'severity': sev, 'verified': bool(e.get('verified')), 'doc': e.get('doc', ''), 'collector': collector or ep}
+
+
+CONTROLS = [
+    # A organisation
+    _c('ORG-01', 'A', 'Users can be attributed to a subsidiary', 'At least 90% of enabled member users carry a company name or department; unclassified objects are listed separately', 'users', 'implemented', 'org_attribution',
+       limits='Only reliable directory attributes (companyName, department) are used. Nothing is guessed from the domain or the name.', fallback='Customer supplies a subsidiary mapping file or group per subsidiary.'),
+    _c('ORG-02', 'A', 'Tenants, verified domains and delegated partner access', 'Tenant, domains and enabled workloads are recorded', 'org', 'partial', 'org_facts',
+       limits='Partner (GDAP) relationships and cross-tenant settings are not read in this release.', fallback='Customer confirms the number of tenants and any partner delegations.'),
+    # B identity
+    _c('IDN-01', 'B', 'Administrators are registered for multi-factor authentication', 'Every enabled administrator is registered for MFA', 'mfa', 'implemented', 'mfa_admins', sev='High',
+       limits='Registration is not enforcement. See CA-02.', fallback='Entra portal authentication methods activity report.'),
+    _c('IDN-02', 'B', 'Users are registered for multi-factor authentication', 'At least 95% of enabled member users are registered for MFA', 'mfa', 'implemented', 'mfa_users', sev='High',
+       limits='Registration is not enforcement. See CA-02.'),
+    _c('IDN-03', 'B', 'Legacy authentication is blocked', 'An enabled Conditional Access policy blocks legacy clients for all users', 'ca', 'implemented', 'legacy_auth', sev='High',
+       limits='Policy presence is shown. Actual legacy sign-ins need the sign-in logs (P1) and are collected separately.', fallback='Sign-in log review.'),
+    _c('IDN-04', 'B', 'Guest accounts are reviewed', 'No guest accounts are inactive for more than 90 days', 'users', 'implemented', 'guests_inactive', sev='Medium',
+       limits='Needs signInActivity (Entra ID P1/P2). Inactivity is a review candidate, not proof an account is unused.'),
+    _c('IDN-05', 'B', 'Inactive member accounts are reviewed', 'Enabled member accounts inactive for more than 90 days are reviewed', 'users', 'implemented', 'members_inactive', sev='Medium',
+       limits='Needs signInActivity (Entra ID P1/P2). lastSuccessfulSignInDateTime is not back-filled before 2023-12-01.'),
+    _c('IDN-06', 'B', 'Baseline sign-in protection exists', 'Security defaults are on, or at least one Conditional Access policy is enabled', 'secdef', 'implemented', 'baseline_protection', sev='High'),
+    _c('IDN-07', 'B', 'Risk-based sign-in and user policies', 'An enabled policy responds to sign-in risk or user risk', 'ca', 'implemented', 'risk_policies', sev='Medium', licence='Entra ID P2 (Identity Protection)',
+       limits='Not applicable when the tenant has no Entra ID P2 entitlement.'),
+    _c('IDN-08', 'B', 'Emergency (break-glass) account arrangements', 'Two cloud-only emergency accounts, excluded from policies, monitored and tested', 'users', 'planned', None,
+       limits='Cannot be proven from configuration alone. Needs customer statement and a test.', fallback='Customer states the accounts; an authorised test records the evidence.'),
+    _c('IDN-09', 'B', 'Tenant user and guest settings', 'Guest invitations are restricted and users cannot consent to apps without review', 'authz', 'implemented', 'tenant_settings', sev='Medium'),
+    # C conditional access
+    _c('CA-01', 'C', 'Conditional Access is in use', 'At least one enabled policy; report-only and disabled policies are reviewed', 'ca', 'implemented', 'ca_inventory', sev='High'),
+    _c('CA-02', 'C', 'MFA is enforced for all users', 'An enabled policy requires MFA (or an authentication strength) for All users on All cloud apps', 'ca', 'implemented', 'ca_mfa_all', sev='High',
+       limits='Coverage is computed from policy targeting and exclusions. Excluded group membership is not expanded.'),
+    _c('CA-03', 'C', 'MFA is enforced for administrators', 'An enabled policy requires MFA for directory roles', 'ca', 'implemented', 'ca_mfa_admins', sev='High'),
+    _c('CA-04', 'C', 'Device state is part of access decisions', 'An enabled policy requires a compliant or hybrid-joined device for company data', 'ca', 'implemented', 'ca_device', sev='High', licence='Entra ID P1 and Intune'),
+    _c('CA-05', 'C', 'Policy exclusions are controlled', 'No enabled policy excludes individual users; exclusions have an owner and expiry', 'ca', 'implemented', 'ca_exclusions', sev='Medium',
+       limits='The owner and expiry of an exclusion are customer-stated.'),
+    # D privileges
+    _c('PRV-01', 'D', 'Number of permanent Global Administrators', 'Between 2 and 5 permanent Global Administrators', 'role_assign', 'implemented', 'ga_count', sev='High'),
+    _c('PRV-02', 'D', 'Privileged access is just-in-time', 'Privileged roles are mostly eligible (PIM), not permanent', 'role_elig', 'implemented', 'pim_usage', sev='High', licence='Entra ID P2'),
+    _c('PRV-03', 'D', 'Guests and workload identities in privileged roles', 'No guest or service principal holds a privileged directory role without a documented reason', 'role_assign', 'implemented', 'priv_nonusers', sev='High'),
+    _c('PRV-04', 'D', 'Access reviews exist', 'Access reviews cover privileged roles and guests', 'access_reviews', 'implemented', 'access_reviews', sev='Medium', licence='Entra ID Governance or P2'),
+    _c('PRV-05', 'D', 'Onboarding, mover and leaver controls', 'Leaver accounts are disabled promptly; privileges are removed on role change', 'users', 'planned', None, limits='Needs HR feed evidence and business-owner input.', fallback='Customer provides the leaver process and a sample.'),
+    # E enterprise apps
+    _c('APP-01', 'E', 'High-risk delegated consent grants', 'No tenant-wide grant of a high-risk delegated scope to an unreviewed application', 'grants', 'implemented', 'risky_grants', sev='High'),
+    _c('APP-02', 'E', 'User-to-application assignments and effective access', 'Assignments are known and reviewed', 'apps', 'planned', None,
+       limits='Ability to sign in is not authorisation inside the app. SAP, Salesforce and other native permissions need their own connectors; they are unverified.', fallback='Per-application export from the application owner.'),
+    # F workload identities
+    _c('WLI-01', 'F', 'Application secrets and certificates', 'No expired credentials; none expiring within 30 days; none valid for more than two years', 'apps', 'implemented', 'app_credentials', sev='Medium'),
+    _c('WLI-02', 'F', 'Application registrations have owners', 'Every application registration has at least one owner', 'apps', 'implemented', 'app_owners', sev='Medium',
+       limits='Ownership is not user access to the application.'),
+    _c('WLI-03', 'F', 'Over-privileged application permissions', 'No application requests high-risk application permissions without review', 'apps', 'implemented', 'app_risky_perms', sev='High',
+       limits='Requested permissions are shown, not whether they were granted. Managed identities are not listed in this release.'),
+    # G devices
+    _c('DEV-01', 'G', 'Managed devices are compliant', 'At least 90% of managed devices report compliant', 'devices', 'implemented', 'dev_compliance', sev='High'),
+    _c('DEV-02', 'G', 'Disk encryption', 'At least 95% of managed Windows devices are encrypted', 'devices', 'implemented', 'dev_encryption', sev='High', limits='BitLocker detail beyond the encrypted flag, and Secure Boot, are not read in this release.'),
+    _c('DEV-03', 'G', 'Devices check in', 'No more than 5% of managed devices have not synced in 30 days', 'devices', 'implemented', 'dev_stale', sev='Medium'),
+    _c('DEV-04', 'G', 'Compliance policies exist', 'At least one compliance policy exists per platform in use', 'compliance', 'implemented', 'dev_policies', sev='High'),
+    _c('DEV-05', 'G', 'Defender for Endpoint coverage and endpoint vulnerabilities', 'Managed devices are onboarded and healthy', 'devices', 'planned', None,
+       limits='Needs the Defender for Endpoint API (separate resource and permissions).', fallback='Defender portal export.'),
+    # H email
+    _c('EML-01', 'H', 'Mail protection policies, forwarding, delegation, transport rules, SPF/DKIM/DMARC', 'Controls match Microsoft protection guidance', None, 'planned', None, guidance=MDO,
+       limits='Graph does not expose these workload settings. They need Exchange Online and Defender for Office 365 APIs, or Configuration Analyzer output.', fallback='Customer exports Configuration Analyzer results and DNS records.'),
+    # I collaboration
+    _c('COL-01', 'I', 'External sharing level in SharePoint', 'Anyone (anonymous) links are not enabled tenant-wide', 'spo', 'implemented', 'spo_sharing', sev='High', limits='Per-site overrides are not read in this release.'),
+    _c('COL-02', 'I', 'Sensitivity labels, DLP, retention, records and eDiscovery readiness', 'Configured and in use', None, 'planned', None, limits='No complete Graph surface for DLP. Document and mail content is not collected by default.', fallback='Purview compliance portal export; separately approved content inspection.'),
+    # J hybrid
+    _c('HYB-01', 'J', 'Directory synchronisation is healthy', 'Last sync within 3 hours when sync is enabled', 'org', 'implemented', 'hybrid_sync', sev='Medium',
+       limits='Cloud evidence only. Active Directory security posture and Defender for Identity coverage need additional collectors.'),
+    # K power platform / AI
+    _c('PPL-01', 'K', 'Power Platform and Copilot governance', 'Environments, DLP, connectors, agents and knowledge sources are governed', None, 'planned', None, limits='Power Platform admin and Copilot APIs are separate; not collected in this release.', fallback='Power Platform admin centre export.'),
+    # L observability
+    _c('OBS-01', 'L', 'Directory audit and sign-in logs are available', 'Audit and sign-in records can be read', 'audit', 'implemented', 'audit_available', sev='High', limits='Retention length cannot be read from Graph. Configured monitoring is separate from proof of ingestion and alerting.'),
+    _c('OBS-02', 'L', 'Alerts, ingestion and investigation ownership', 'Alerts reach a named owner; logs reach a SIEM; retention meets policy', None, 'planned', None, limits='Needs an alert test and customer statement.', fallback='Authorised alert test (see O).'),
+    # M resilience
+    _c('RES-01', 'M', 'Microsoft 365 backup and recovery', 'Backup coverage, retention versus recovery objectives and restore-test evidence', None, 'planned', None, limits='Recycle bins and retention are not a backup strategy. Needs customer evidence and a restore test.', fallback='Restore-test evidence workflow.'),
+    # N licensing
+    _c('LIC-01', 'N', 'Purchased, assigned and available licences', 'Unassigned units are minimised', 'skus', 'implemented', 'lic_unassigned', sev='Medium'),
+    _c('LIC-02', 'N', 'Licensed users who have been inactive', 'Licensed accounts inactive for more than 90 days are reviewed', 'users', 'implemented', 'lic_inactive', sev='Medium', limits='Review candidates only. Never remove a licence automatically.'),
+    _c('LIC-03', 'N', 'Overlapping licence bundles', 'No user holds two overlapping Microsoft 365 suites', 'users', 'implemented', 'lic_overlap', sev='Low'),
+    _c('LIC-04', 'N', 'Purchased security capability that is not used', 'Entra ID P2 capability is in use when licensed', 'skus', 'implemented', 'lic_unused_security', sev='Medium', limits='Only Entra ID P2 is checked in this release.'),
+    # O practical validation
+    _c('VAL-01', 'O', 'Authorised practical tests (MFA, unmanaged device, data protection, alert, recovery)', 'Test plan agreed, executed under authorisation, evidence stored, retested', None, 'implemented', 'tests',
+       limits='Tests are run by people. Nothing is exploited and nothing is changed automatically. A read-only scan is not a penetration test.', fallback='Specialist findings are accepted in a separate evidence workflow.', sev='Medium', collector='manual'),
+]
+BY_ID = {c['id']: c for c in CONTROLS}
+
+# scopes a collection needs, by collector (used to tell the assessor what is missing before the run)
+COLLECTOR_SCOPES = {k: v['scopes'] for k, v in ENDPOINTS.items()}
+
+
+def matrix():
+    """The control-by-control feasibility matrix, one row per control."""
+    return [{'Control ID': c['id'], 'Domain': c['domain'] + ' ' + c['domain_name'], 'Title': c['title'], 'Expected control': c['expected'], 'Microsoft guidance': c['guidance'], 'Guidance version': c['guidance_version'],
+             'API / endpoint': c['endpoint'], 'Delegated': 'Yes' if c['delegated'] and c['endpoint'] != _NA else 'n/a', 'Application': 'Yes' if c['application'] and c['endpoint'] != _NA else 'n/a',
+             'Least-privileged scopes': ', '.join(c['scopes']) or _NA, 'Roles (delegated)': ', '.join(c['roles']) or '', 'Admin consent': 'Required' if c['scopes'] and c['admin_consent'] else '', 'Licensing': c['licence'],
+             'Data period': c['period'], 'Limitations': c['limitations'], 'Fallback': c['fallback'], 'Status in this release': c['status'], 'Scope names verified on Learn': (VERIFIED_ON if c['verified'] else 'Not yet verified'),
+             'Doc': c['doc']} for c in CONTROLS]
+
+
+def required_scopes(collectors=None):
+    s = set()
+    for k, v in ENDPOINTS.items():
+        if collectors is None or k in collectors:
+            s.update(v['scopes'])
+    return sorted(s)
