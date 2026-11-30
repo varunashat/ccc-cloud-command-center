@@ -43,6 +43,7 @@ def fixture(deny=(), tid=TID, many=False):
         '/v1.0/roleManagement/directory/roleDefinitions': {'value': [{'id': 'd1', 'displayName': 'Global Administrator', 'templateId': '62e90394-69f5-4237-9190-012177145e10'}]},
         '/v1.0/roleManagement/directory/roleAssignments': {'value': [{'principalId': f'u{i}', 'roleDefinitionId': 'd1', 'directoryScopeId': '/', 'principal': {'@odata.type': '#microsoft.graph.user', 'displayName': f'User {i}'}} for i in range(7)] + [{'principalId': 'grp1', 'roleDefinitionId': 'd1', 'directoryScopeId': '/', 'principal': {'@odata.type': '#microsoft.graph.group', 'displayName': 'Admins group'}}]},
         '/v1.0/groups/grp1/transitiveMembers': {'value': [{'@odata.type': '#microsoft.graph.user', 'id': 'u15', 'userPrincipalName': 'u15@a.test', 'userType': 'Member'}, {'@odata.type': '#microsoft.graph.user', 'id': 'g1', 'userPrincipalName': 'g@x.test', 'userType': 'Guest'}]},
+        '/v1.0/groups': {'value': [{'id': 'g1', 'displayName': 'Finance team', 'visibility': 'Private', 'resourceProvisioningOptions': ['Team'], 'owners': [{'id': 'u1'}, {'id': 'u2'}]}, {'id': 'g2', 'displayName': 'Old project', 'visibility': 'Public', 'resourceProvisioningOptions': [], 'owners': []}]},
         '/v1.0/security/alerts_v2': {'value': [{'severity': 'high', 'status': 'new', 'createdDateTime': OLD, 'title': 'Old open alert', 'serviceSource': 'microsoftDefenderForOffice365'}]},
         '/v1.0/roleManagement/directory/roleEligibilityScheduleInstances': {'value': []},
         '/v1.0/identityGovernance/accessReviews/definitions': {'value': []},
@@ -245,6 +246,48 @@ class Rules(unittest.TestCase):
         a = rules.evaluate(self.facts, ref=dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc))
         b = rules.evaluate(self.facts, ref=dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc))
         self.assertEqual(a, b)
+
+
+class Reference(unittest.TestCase):
+    """Controls added after reviewing the six reference assessments."""
+    def setUp(self):
+        self.facts = run_facts(fixture())
+
+    def test_group_sprawl(self):
+        c = {x['control_id']: x for x in rules.evaluate(self.facts)}['COL-03']
+        self.assertEqual(c['result'], 'gap')
+        self.assertEqual(c['items'], ['Old project'])
+        self.assertEqual(c['summary']['teams'], 1)
+
+    def test_statements_are_customer_stated_and_never_tested(self):
+        ch = {x['control_id']: x for x in rules.evaluate(self.facts, answers={'QST-01': {'answer': 'yes', 'note': 'IR plan v3', 'at': 'x'}, 'QST-02': {'answer': 'no'}, 'QST-03': {'answer': 'unknown'}})}
+        self.assertEqual((ch['QST-01']['result'], ch['QST-01']['evidence_type']), ('passed', 'customer_stated'))
+        self.assertEqual(ch['QST-02']['result'], 'gap')
+        self.assertEqual(ch['QST-03']['result'], 'not_assessed')
+        self.assertEqual(ch['QST-04']['result'], 'not_assessed')          # unanswered is not a pass
+        self.assertTrue(all(x['evidence_type'] == 'customer_stated' for k, x in ch.items() if k.startswith('QST')))
+
+    def test_record_statement_validates_and_reevaluates(self):
+        c = st.create('Stmt Co', 'x')
+        with self.assertRaises(ValueError):
+            svc.record_statement(c['id'], 'x', 'IDN-01', 'yes', '')
+        with self.assertRaises(ValueError):
+            svc.record_statement(c['id'], 'x', 'QST-01', 'maybe', '')
+        svc.record_statement(c['id'], 'x', 'QST-01', 'yes', 'ok')
+        self.assertEqual(st.sidecar(c['id'], 'statements', {})['QST-01']['answer'], 'yes')
+
+    def test_metadata_on_checks_and_no_framework_numbers(self):
+        ch = {x['control_id']: x for x in rules.evaluate(self.facts)}
+        self.assertTrue(ch['IDN-01']['frameworks'] and ch['IDN-01']['effort_days'] and ch['IDN-01']['rollback'])
+        import re
+        for c in cat.CONTROLS:
+            for f in c['frameworks']:
+                self.assertFalse(re.search(r'\d+\.\d+', f['area']), f)    # area level only: no invented control numbers
+
+    def test_unsupported_reference_areas_are_listed_not_assessed(self):
+        ch = {x['control_id']: x for x in rules.evaluate(self.facts)}
+        for i in ('EML-02', 'EML-03', 'OBS-03', 'COL-04', 'DEV-06', 'COP-01', 'AZR-01'):
+            self.assertEqual(ch[i]['result'], 'not_assessed', i)
 
 
 class Store(unittest.TestCase):

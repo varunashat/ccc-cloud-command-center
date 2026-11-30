@@ -326,6 +326,19 @@ def r_priv_groups(f, ref):
              rec='Use role-assignable groups, review membership and owners, and keep guests out.')
 
 
+def r_group_sprawl(f, ref):
+    g = _items(f, 'groups_inv')
+    if not g:
+        return R('not_applicable', 'No Microsoft 365 groups were returned.')
+    no = [x['name'] for x in g if x['owners'] == 0]
+    one = [x['name'] for x in g if x['owners'] == 1]
+    pub = [x for x in g if x['visibility'] == 'Public']
+    teams = sum(1 for x in g if x['team'])
+    return R('passed' if not no else 'gap', f'{len(g)} Microsoft 365 groups ({teams} are Teams): {len(no)} with no owner, {len(one)} with a single owner, {len(pub)} public.', num=len(g) - len(no), den=len(g), items=no,
+             impact='Groups without an owner are never reviewed and their content has no accountable person.', rec='Assign two owners to each group or retire it; review public groups.',
+             extra={'summary': {'total': len(g), 'teams': teams, 'ownerless': len(no), 'single_owner': len(one), 'public': len(pub)}})
+
+
 def _dns_items(f):
     return _items(f, 'dns')
 
@@ -378,23 +391,33 @@ def r_tests(f, ref):
 
 
 RULES = {k[2:]: v for k, v in globals().items() if k.startswith('r_') and callable(v)}
-RULES.update({'priv_groups': r_priv_groups, 'email_dns': r_email_dns, 'alert_posture': r_alert_posture, 'baseline_protection': r_baseline, 'risk_policies': r_risk, 'tenant_settings': r_tenant, 'pim_usage': r_pim, 'app_risky_perms': r_app_risky, 'dev_encryption': r_dev_enc,
+RULES.update({'group_sprawl': r_group_sprawl, 'priv_groups': r_priv_groups, 'email_dns': r_email_dns, 'alert_posture': r_alert_posture, 'baseline_protection': r_baseline, 'risk_policies': r_risk, 'tenant_settings': r_tenant, 'pim_usage': r_pim, 'app_risky_perms': r_app_risky, 'dev_encryption': r_dev_enc,
               'spo_sharing': r_spo, 'hybrid_sync': r_hybrid, 'audit_available': r_audit, 'lic_unused_security': r_lic_security})
 HIGH_D = {'Directory.ReadWrite.All', 'RoleManagement.ReadWrite.Directory', 'Mail.ReadWrite', 'Mail.Send', 'Files.ReadWrite.All', 'Sites.ReadWrite.All', 'User.ReadWrite.All', 'Application.ReadWrite.All', 'full_access_as_user',
           'MailboxSettings.ReadWrite', 'Contacts.ReadWrite', 'Chat.ReadWrite.All'}
 NEEDS = {'lic_overlap': [], 'lic_security': [], 'lic_inactive': [], 'lic_unassigned': [], 'tests': [], 'pim_usage': ['role_assign']}
 
 
-def evaluate(facts, ref=None, tenant='', customer=''):
+def evaluate(facts, ref=None, tenant='', customer='', answers=None):
     """Run every control. Returns a list of check records with all required evidence fields."""
     ref = ref or dt.datetime.now(dt.timezone.utc)
     out = []
     for c in cat.CONTROLS:
         base = {'control_id': c['id'], 'domain': c['domain'], 'domain_name': c['domain_name'], 'title': c['title'], 'tenant': tenant, 'customer': customer, 'workload': c['collector'] if c.get('collector') else 'Not collected',
                 'expected': c['expected'], 'source_endpoint': c['endpoint'], 'rule': c.get('rule') or '', 'rule_version': RULESET_VERSION, 'severity': c['severity'], 'owner': '', 'prerequisites': c['scopes'], 'limitations': c['limitations'],
-                'evidence_ref': '', 'timestamp': '', 'collection_window': c['period'], 'guidance': c['guidance'], 'fallback': c['fallback']}
+                'evidence_ref': '', 'timestamp': '', 'collection_window': c['period'], 'guidance': c['guidance'], 'fallback': c['fallback'],
+                'frameworks': c.get('frameworks') or [], 'effort_days': c.get('effort_days', ''), 'user_impact': c.get('user_impact', ''), 'rollback': c.get('rollback', '')}
         name = c.get('rule')
         col = c.get('collector')
+        if col == 'statement':
+            a = (answers or {}).get(c['id'])
+            ans = (a or {}).get('answer')
+            res = {'yes': 'passed', 'partial': 'gap', 'no': 'gap'}.get(ans, 'not_assessed')
+            txt = {'yes': 'The customer states this is in place.', 'partial': 'The customer states this is partly in place.', 'no': 'The customer states this is not in place.'}.get(ans, 'No answer has been recorded yet.')
+            out.append({**base, 'workload': 'Customer statement', 'result': res, 'evidence_type': 'customer_stated', 'observed': txt + (' Note: ' + a['note'] if a and a.get('note') else ''), 'numerator': None, 'denominator': None, 'items': [], 'items_total': 0,
+                        'impact': 'Not verified from the tenant.' if res != 'not_assessed' else '', 'recommendation': 'Provide the document or a walk-through as evidence.' if res != 'not_assessed' else 'Ask the customer to answer and attach evidence.', 'timestamp': (a or {}).get('at', ''),
+                        'evidence_ref': 'statement:' + c['id'] if a else '', 'reason': '' if a else 'no_answer'})
+            continue
         fn = RULES.get(name) if c['status'] != 'planned' else None
         if not fn:
             out.append({**base, 'result': 'not_assessed', 'evidence_type': 'configuration', 'observed': 'Not collected in this release. ' + c['fallback'], 'numerator': None, 'denominator': None, 'items': [], 'items_total': 0, 'impact': '', 'recommendation': c['fallback'],

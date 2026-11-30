@@ -320,7 +320,7 @@ def _work(cid, rid, get, actor, ev):
 
 def _finish(cid, run, final=True):
     cust = st.get(cid)
-    run['checks'] = rules.evaluate(run['facts'], tenant=run.get('tenant_id') or '', customer=cust['name'])
+    run['checks'] = rules.evaluate(run['facts'], tenant=run.get('tenant_id') or '', customer=cust['name'], answers=st.sidecar(cid, 'statements', {}))
     cov = rules.coverage(run['checks'])
     run['summary'] = cov
     run['subsidiaries'] = rules.by_subsidiary(run['facts'])
@@ -386,6 +386,26 @@ def record_test(cid, actor, tid, outcome, evidence, window):
     return t[tid]
 
 
+STATEMENT_IDS = [c['id'] for c in cat.CONTROLS if c.get('collector') == 'statement']
+
+
+def record_statement(cid, actor, control_id, answer, note):
+    """Customer-stated evidence for a control. It is recorded as stated, never as tested, and re-evaluates the latest run."""
+    if control_id not in STATEMENT_IDS:
+        raise ValueError('That control does not take a customer statement.')
+    if answer not in ('yes', 'partial', 'no', 'unknown'):
+        raise ValueError('Answer must be yes, partial, no or unknown.')
+    a = st.sidecar(cid, 'statements', {})
+    a[control_id] = {'answer': answer, 'note': str(note)[:600], 'by': actor, 'at': st.now()}
+    st.save_sidecar(cid, 'statements', a)
+    st.audit(cid, actor, 'statement_recorded', control=control_id, answer=answer)
+    done = [r for r in st.runs(cid) if r['status'] in ('completed', 'completed_with_gaps')]
+    if done:
+        run = st.get_run(cid, done[0]['id'])
+        _finish(cid, run, final=False)
+    return a[control_id]
+
+
 # ---- exports ---------------------------------------------------------------
 def export_xlsx(cid, rid):
     from openpyxl import Workbook
@@ -410,9 +430,10 @@ def export_xlsx(cid, rid):
                                           ['Connection option', run['option']], ['Controls', cov['total']], ['Assessed', cov['assessed']], ['Passed', cov['passed']], ['Gaps', cov['gap']], ['Not assessed', cov['not_assessed']],
                                           ['Not applicable', cov['not_applicable']], ['Note', cov['note']],
                                           ['Microsoft Secure Score (Microsoft, separate from the above)', (f"{run['secure_score']['current']} of {run['secure_score']['max']}" if run.get('secure_score') else 'Not collected')]], first=True)
-    sheet('Checks', ['Control', 'Domain', 'Title', 'Result', 'Evidence type', 'Severity', 'Observed', 'Numerator', 'Denominator', 'Expected', 'Source endpoint', 'Evidence ref', 'Timestamp', 'Window', 'Rule', 'Rule version', 'Impact', 'Recommendation', 'Limitations'],
+    sheet('Checks', ['Control', 'Domain', 'Title', 'Result', 'Evidence type', 'Severity', 'Observed', 'Numerator', 'Denominator', 'Expected', 'Source endpoint', 'Evidence ref', 'Timestamp', 'Window', 'Rule', 'Rule version', 'Impact', 'Recommendation', 'Limitations', 'Effort (days)', 'User impact', 'Rollback', 'Frameworks (area level)'],
           [[c['control_id'], c['domain_name'], c['title'], c['result'], c['evidence_type'], c['severity'], c['observed'], c['numerator'], c['denominator'], c['expected'], c['source_endpoint'], c['evidence_ref'], c['timestamp'], c['collection_window'], c['rule'],
-            c['rule_version'], c['impact'], c['recommendation'], c['limitations']] for c in run['checks']])
+            c['rule_version'], c['impact'], c['recommendation'], c['limitations'], c.get('effort_days', ''), c.get('user_impact', ''), c.get('rollback', ''),
+            '; '.join(f"{f['framework']}: {f['area']}" for f in c.get('frameworks', []))] for c in run['checks']])
     sheet('Affected objects', ['Control', 'Object', 'Total affected (list capped)'], [[c['control_id'], x, c['items_total']] for c in run['checks'] for x in c['items']])
     sheet('Subsidiaries', ['Subsidiary (companyName)', 'Users', 'Enabled members', 'Guests', 'MFA registered', 'MFA checked', 'Privileged'], [[s['subsidiary'], s['users'], s['enabled_members'], s['guests'], s['mfa_registered'], s['mfa_checked'], s['privileged']] for s in run['subsidiaries']])
     lic = next((c for c in run['checks'] if c['rule'] == 'lic_unassigned' and c.get('worksheet')), None)
@@ -423,6 +444,7 @@ def export_xlsx(cid, rid):
     sheet('Control catalogue', ['Control', 'Domain', 'Title', 'Status', 'Endpoint', 'Delegated', 'Application', 'Scopes', 'Roles', 'Admin consent', 'Licence', 'Period', 'Limitations', 'Fallback', 'Guidance', 'Guidance version'],
           [[c['id'], c['domain_name'], c['title'], c['status'], c['endpoint'], c['delegated'], c['application'], ', '.join(c['scopes']), ', '.join(c['roles']), c['admin_consent'], c['licence'], c['period'], c['limitations'], c['fallback'], c['guidance'],
             c['guidance_version']] for c in cat.CONTROLS])
+    sheet('Customer statements', ['Control', 'Answer', 'Note', 'By', 'At'], [[k + ' ' + cat.BY_ID[k]['title'], x['answer'], x['note'], x['by'], x['at']] for k, x in st.sidecar(cid, 'statements', {}).items()])
     sheet('Practical tests', ['Test', 'Outcome', 'Evidence', 'Window', 'By', 'At'], [[k + ' ' + v['title'], v['outcome'], v['evidence'], v['window'], v['by'], v['at']] for k, v in st.sidecar(cid, 'tests', {}).items()])
     b = io.BytesIO()
     wb.save(b)

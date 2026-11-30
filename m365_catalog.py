@@ -40,6 +40,7 @@ ENDPOINTS = {
     'securescore': dict(path='/v1.0/security/secureScores?$top=1', scopes=['SecurityEvents.Read.All'], roles=['Security Reader', 'Global Reader'], consent=True, licence='None', verified=True, doc=LEARN + 'security-list-securescores'),
     'audit': dict(path='/v1.0/auditLogs/directoryAudits?$top=1', scopes=['AuditLog.Read.All'], roles=['Reports Reader', 'Security Reader', 'Security Administrator'], consent=True, licence='None stated', verified=True, doc=LEARN + 'directoryaudit-list'),
     'signins': dict(path='/v1.0/auditLogs/signIns?$top=1', scopes=['AuditLog.Read.All'], roles=['Reports Reader', 'Security Reader', 'Security Administrator'], consent=True, licence='Entra ID P1 or P2 for sign-in logs', verified=False, doc=LEARN + 'signin-list'),
+    'groups_inv': dict(path='/v1.0/groups?$filter=groupTypes/any(c:c eq \'Unified\')&$expand=owners', scopes=['Group.Read.All'], roles=['Global Reader', 'Directory Readers'], consent=True, licence='None', verified=True, doc=LEARN + 'group-list'),
     'spo': dict(path='/v1.0/admin/sharepoint/settings', scopes=['SharePointTenantSettings.Read.All'], roles=['SharePoint Administrator', 'Global Reader'], consent=True, licence='SharePoint Online',
                 verified=False, doc=LEARN + 'sharepointsettings-get'),
     'alerts': dict(path='/v1.0/security/alerts_v2?$top=100', scopes=['SecurityAlert.Read.All'], roles=['Security Reader', 'Security Administrator', 'Global Reader'], consent=True, licence='Defender XDR or Defender for Office 365 / Endpoint / Identity / Cloud Apps for alerts to exist',
@@ -136,10 +137,52 @@ CONTROLS = [
     _c('LIC-02', 'N', 'Licensed users who have been inactive', 'Licensed accounts inactive for more than 90 days are reviewed', 'users', 'implemented', 'lic_inactive', sev='Medium', limits='Review candidates only. Never remove a licence automatically.'),
     _c('LIC-03', 'N', 'Overlapping licence bundles', 'No user holds two overlapping Microsoft 365 suites', 'users', 'implemented', 'lic_overlap', sev='Low', collector='skus', limits='Indicative: flags users holding two SKUs that share several service plans. Entitlement rules (add-ons that legitimately stack) are not modelled, so confirm each against the Microsoft licensing guide.', fallback='Customer licence assignment export.'),
     _c('LIC-04', 'N', 'Purchased security capability that is not used', 'Entra ID P2 capability is in use when licensed', 'skus', 'implemented', 'lic_unused_security', sev='Medium', limits='Only Entra ID P2 is checked in this release.'),
+    _c('COL-03', 'I', 'Microsoft 365 groups and Teams: sprawl, ownership and visibility', 'Every Microsoft 365 group has two owners; public groups are known; old groups are reviewed', 'groups_inv', 'implemented', 'group_sprawl', collector='groups_inv', sev='Medium',
+       limits='Counts groups, owners and visibility from the directory. Teams-specific settings, channel membership, and site content are not read.', fallback='Teams admin centre export and a SharePoint site inventory.'),
+    _c('COL-04', 'I', 'SharePoint information architecture and document-processing readiness', 'Libraries, content types, retention labels and library size are inventoried', None, 'planned', None,
+       limits='Library-level content types, columns and retention labels need site-by-site reads that Graph v1.0 does not provide cheaply at tenant scale. Microsoft publishes the Microsoft 365 Assessment tool (PnP) with a SharePoint document-processing adoption module for this.', fallback='Run the Microsoft 365 Assessment tool (PnP) adoption module and import its Power BI export.'),
+    _c('EML-02', 'H', 'External mailbox forwarding, SMTP AUTH and external sender tagging', 'Automatic forwarding to external recipients is blocked; SMTP AUTH is off where not needed; external senders are tagged', None, 'planned', None, guidance=MDO,
+       limits='Exchange Online settings are not exposed by Graph v1.0.', fallback='Exchange Online PowerShell export (Get-TransportRule, Get-HostedOutboundSpamFilterPolicy, Get-TransportConfig) supplied by the customer.', sev='High'),
+    _c('EML-03', 'H', 'Anti-phishing, impersonation protection, Safe Links and Safe Attachments', 'Policies cover all users, including impersonation protection for executives', None, 'planned', None, guidance=MDO,
+       limits='Defender for Office 365 policy settings are not exposed by Graph v1.0.', fallback='Configuration Analyzer export from the Defender portal.', sev='High'),
+    _c('OBS-03', 'L', 'Unified audit log ingestion and retention', 'Auditing is on and retained for the period the customer needs', None, 'planned', None,
+       limits='Whether the unified audit log is on is an Exchange Online setting; retention is a Purview policy. Neither is readable through Graph v1.0 read-only. Querying audit events needs a search job to be created, which is a write and is excluded.', fallback='Purview audit search export, or an authorised search run by the customer.', sev='High'),
+    _c('DEV-06', 'G', 'Personal device controls and app protection policies', 'Personal devices reach company data only through app protection policies', None, 'planned', None,
+       limits='App protection and app configuration policies are separate Intune endpoints not collected in this release.', fallback='Intune app protection policy export.'),
+    _c('AZR-01', 'B', 'Azure security configuration for the same customer', 'Azure resource security, network and monitoring follow the Well-Architected security pillar', None, 'planned', None,
+       limits='Covered by the Azure Well-Architected assessment in this portal; it is not repeated here.', fallback='Run the Azure Well-Architected assessment for the customer.'),
+    _c('COP-01', 'K', 'Copilot readiness: oversharing, labels and licences', 'Sensitive content is labelled and not overshared before Copilot is licensed', None, 'planned', None,
+       limits='Needs the SharePoint oversharing and sensitivity-label data that is not collected in this release.', fallback='SharePoint Advanced Management oversharing report and the Copilot readiness assessment.'),
+    _c('QST-01', 'O', 'Incident response procedure exists and has been tested', 'A documented incident response procedure with named roles, tested in the last 12 months', None, 'implemented', 'statement', collector='statement', sev='Medium', guidance=ZT,
+       limits='Customer-stated: the answer is recorded by a person and is not verified from the tenant. It is shown with evidence type customer stated.', fallback='Provide the document or a walk-through as evidence.'),
+    _c('QST-02', 'O', 'Security policies are documented and reviewed periodically', 'Security, acceptable-use and access policies are documented and reviewed at least yearly', None, 'implemented', 'statement', collector='statement', sev='Medium', guidance=ZT,
+       limits='Customer-stated: the answer is recorded by a person and is not verified from the tenant. It is shown with evidence type customer stated.', fallback='Provide the document or a walk-through as evidence.'),
+    _c('QST-03', 'D', 'Leaver process removes access and transfers ownership', 'Leavers are disabled on their last day, access removed, and files and groups reassigned', None, 'implemented', 'statement', collector='statement', sev='Medium', guidance=ZT,
+       limits='Customer-stated: the answer is recorded by a person and is not verified from the tenant. It is shown with evidence type customer stated.', fallback='Provide the document or a walk-through as evidence.'),
+    _c('QST-04', 'I', 'Data classification scheme and sensitive data locations are known', 'Sensitive data is classified and its locations and owners are known', None, 'implemented', 'statement', collector='statement', sev='Medium', guidance=ZT,
+       limits='Customer-stated: the answer is recorded by a person and is not verified from the tenant. It is shown with evidence type customer stated.', fallback='Provide the document or a walk-through as evidence.'),
+    _c('QST-05', 'O', 'Regulatory, retention and incident-reporting obligations are identified', 'Applicable regulation, retention periods and reporting duties are listed and mapped to settings', None, 'implemented', 'statement', collector='statement', sev='Medium', guidance=ZT,
+       limits='Customer-stated: the answer is recorded by a person and is not verified from the tenant. It is shown with evidence type customer stated.', fallback='Provide the document or a walk-through as evidence.'),
+    _c('QST-06', 'L', 'Named people receive security alerts and respond within agreed times', 'Alert recipients, on-call cover and response times are defined', None, 'implemented', 'statement', collector='statement', sev='Medium', guidance=ZT,
+       limits='Customer-stated: the answer is recorded by a person and is not verified from the tenant. It is shown with evidence type customer stated.', fallback='Provide the document or a walk-through as evidence.'),
+    _c('QST-07', 'M', 'Microsoft 365 data is backed up and a restore has been tested', 'A backup outside the tenant, with retention that meets recovery objectives and a tested restore', None, 'implemented', 'statement', collector='statement', sev='Medium', guidance=ZT,
+       limits='Customer-stated: the answer is recorded by a person and is not verified from the tenant. It is shown with evidence type customer stated.', fallback='Provide the document or a walk-through as evidence.'),
+    _c('QST-08', 'E', 'Third-party and application access inventory is maintained', 'Vendors and applications with access to company data are listed with an owner and review date', None, 'implemented', 'statement', collector='statement', sev='Medium', guidance=ZT,
+       limits='Customer-stated: the answer is recorded by a person and is not verified from the tenant. It is shown with evidence type customer stated.', fallback='Provide the document or a walk-through as evidence.'),
+    _c('QST-09', 'B', 'Emergency (break-glass) accounts exist, are excluded from policies and monitored', 'Two cloud-only emergency accounts, excluded from blocking policies, with alerting on use', None, 'implemented', 'statement', collector='statement', sev='Medium', guidance=ZT,
+       limits='Customer-stated: the answer is recorded by a person and is not verified from the tenant. It is shown with evidence type customer stated.', fallback='Provide the document or a walk-through as evidence.'),
     # O practical validation
     _c('VAL-01', 'O', 'Authorised practical tests (MFA, unmanaged device, data protection, alert, recovery)', 'Test plan agreed, executed under authorisation, evidence stored, retested', None, 'implemented', 'tests',
        limits='Tests are run by people. Nothing is exploited and nothing is changed automatically. A read-only scan is not a penetration test.', fallback='Specialist findings are accepted in a separate evidence workflow.', sev='Medium', collector='manual'),
 ]
+import m365_meta as _meta
+for _c_ in CONTROLS:
+    _m = _meta.META.get(_c_['id'])
+    _c_['frameworks'] = [{'framework': f, 'area': a} for f, a in (_m[0] if _m else [])]
+    _c_['effort_days'] = _m[1] if _m else ''
+    _c_['user_impact'] = _m[2] if _m else ''
+    _c_['rollback'] = _m[3] if _m else ''
+CONTROLS.sort(key=lambda c: (c['domain'], c['id']))
 BY_ID = {c['id']: c for c in CONTROLS}
 
 # scopes a collection needs, by collector (used to tell the assessor what is missing before the run)

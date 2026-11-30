@@ -196,6 +196,18 @@ def c_groups(g):
     return rec('groups', 'partial' if trunc or any(x.get('truncated') or x.get('error') for x in out) else 'ok', {'items': out, 'groups_total': len(gr)}, truncated=trunc)
 
 
+def c_groups_inv(g):
+    base = "/v1.0/groups?$filter=groupTypes/any(c:c eq 'Unified')&$count=true&$select=id,displayName,visibility,createdDateTime,resourceProvisioningOptions&$expand=owners($select=id)&$top="
+    try:
+        items, trunc = g.pages(base + '100')
+    except GraphError as e:
+        if e.kind != 'unavailable':
+            raise
+        items, trunc = g.pages(base + '20')
+    out = [{'id': x.get('id'), 'name': x.get('displayName'), 'visibility': x.get('visibility'), 'created': x.get('createdDateTime'), 'team': 'Team' in (x.get('resourceProvisioningOptions') or []), 'owners': len(x.get('owners') or [])} for x in items]
+    return rec('groups_inv', 'partial' if trunc else 'ok', {'items': out}, truncated=trunc)
+
+
 def c_alerts(g):
     items, trunc = g.pages('/v1.0/security/alerts_v2?$top=100', max_pages=5)
     out = [{'sev': a.get('severity'), 'status': a.get('status'), 'created': a.get('createdDateTime'), 'assigned': bool(a.get('assignedTo')), 'service': a.get('serviceSource'), 'title': (a.get('title') or '')[:80]} for a in items]
@@ -230,7 +242,7 @@ def c_dns(g):
 
 
 COLLECTORS = [('org', c_org), ('users', c_users), ('mfa', c_mfa), ('ca', c_ca), ('authz', c_authz), ('secdef', c_secdef), ('role_assign', c_role_assign), ('role_elig', c_role_elig), ('access_reviews', c_access_reviews),
-              ('apps', c_apps), ('grants', c_grants), ('devices', c_devices), ('compliance', c_compliance), ('skus', c_skus), ('securescore', c_securescore), ('audit', c_audit), ('spo', c_spo), ('groups', c_groups), ('alerts', c_alerts), ('dns', c_dns)]
+              ('apps', c_apps), ('grants', c_grants), ('devices', c_devices), ('compliance', c_compliance), ('skus', c_skus), ('securescore', c_securescore), ('audit', c_audit), ('spo', c_spo), ('groups', c_groups), ('groups_inv', c_groups_inv), ('alerts', c_alerts), ('dns', c_dns)]
 
 
 def run_one(key, fn, g):

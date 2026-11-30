@@ -21,7 +21,7 @@ QUESTIONS = [
     ('Is the laptop secure and compliant?', 'Intune, Defender for Endpoint, Conditional Access', ['DEV-01', 'DEV-02', 'DEV-03', 'DEV-04', 'DEV-05', 'CA-04']),
     ('Who accessed or shared a file?', 'SharePoint, OneDrive, Microsoft Purview Audit', ['COL-01', 'COL-02', 'OBS-01']),
     ('Who changed access or security settings?', 'Entra audit logs, Microsoft Purview Audit', ['OBS-01', 'PRV-04']),
-    ('Will security know when something happens?', 'Defender XDR, Microsoft Sentinel', ['OBS-02', 'EML-01']),
+    ('Will security know when something happens?', 'Defender XDR, Microsoft Sentinel', ['OBS-02', 'QST-06', 'EML-01']),
 ]
 
 
@@ -44,13 +44,13 @@ class Ctx:
             self.when = dt.datetime.now().strftime('%d %B %Y')
         self.gaps = sorted([x for x in self.checks if x['result'] == 'gap'], key=lambda x: ({'High': 0, 'Medium': 1, 'Low': 2}.get(x['severity'], 3), x['control_id']))
         self.chapters = [('summary', 'Executive Summary', 'What we found and what to do first'), ('method', 'Scope, Method & How to Read This Report', 'What was collected, how results are decided, what a pass means'),
-                         ('cover', 'Coverage by Domain', 'How much was assessed, with the denominator'), ('identity', 'Identity & Authentication', 'MFA, guests, inactive accounts and tenant settings'),
+                         ('cover', 'Coverage by Domain', 'How much was assessed, with the denominator'), ('frame', 'Framework Alignment', 'How the controls relate to CIS, CISA SCuBA, Essential Eight, NIS2 and Cyber Essentials'), ('identity', 'Identity & Authentication', 'MFA, guests, inactive accounts and tenant settings'),
                          ('ca', 'Conditional Access', 'The policies that decide who can sign in and from what'), ('priv', 'Privileged Access', 'Who holds administrator roles, directly or through groups'),
                          ('apps', 'Applications & Workload Identities', 'App secrets, ownership, permissions and tenant-wide consent'), ('dev', 'Devices', 'Compliance, encryption and stale devices'),
                          ('data', 'Data, Email & Monitoring', 'Sharing, mail authentication, audit logs and alerts'), ('lic', 'Licensing & Adoption', 'What is paid for, assigned and used'),
                          ('subs', 'Subsidiary View', 'The same facts split by subsidiary'), ('gaps', 'Priority Gaps in Detail', 'Every gap with evidence, impact and fix'),
                          ('road', '30 / 60 / 90-Day Remediation Plan', 'Order of work, owners to be assigned'), ('na', 'What Could Not Be Assessed', 'Reasons, what is needed and the fallback'),
-                         ('tests', 'Practical Validation', 'The three-check scenario'), ('reg', 'Control Register', 'All controls with result and evidence type'), ('basis', 'Basis of Assessment & Next Steps', 'Limits and approvals')]
+                         ('tests', 'Practical Validation', 'The three-check scenario'), ('evid', 'Evidence Pack', 'Answers to common insurer and audit questions, each tied to evidence'), ('reg', 'Control Register', 'All controls with result and evidence type'), ('basis', 'Basis of Assessment & Next Steps', 'Limits and approvals')]
         self.num = {k: i for i, (k, _, _) in enumerate(self.chapters, 1)}
 
     def n(self, k):
@@ -141,6 +141,20 @@ def cover(S, c):
     S.append(PageBreak())
 
 
+def doc_control(S, c):
+    S.append(Paragraph('Document control', R.H1))
+    r = Table([['']], colWidths=[FW], rowHeights=[3])
+    r.setStyle(TableStyle([('LINEABOVE', (0, 0), (-1, 0), 2, GREEN)]))
+    S.append(r)
+    S.append(Spacer(1, 8))
+    S.append(table([['Item', 'Detail'], ['Reference', 'M365-' + E(c.run['id'])], ['Customer', E(c.customer)], ['Tenant', E(c.run.get('tenant_name') or c.run.get('tenant_id') or '')], ['Version', '1.0 (draft for customer review)'],
+                    ['Classification', 'Confidential'], ['Evidence collected', E(str(c.run.get('finished') or c.run.get('started'))[:16].replace('T', ' ')) + ' UTC'], ['Issued', E(c.when)], ['Rule set', E(c.run['ruleset'])],
+                    ['Prepared by', 'Noventiq | Seven Seas Technology'], ['Reviewed by', 'To be assigned before issue'], ['Connection used', 'Signed-in assessor (read-only)' if c.run.get('option') == 'A' else 'Customer-approved connection (read-only)']], [FW * .3, FW * .7]))
+    S.append(Spacer(1, 10))
+    S.append(Paragraph('This report contains configuration and activity metadata read from the customer tenant. It does not contain file, mail or chat content. It is confidential to the customer named above and to Noventiq | Seven Seas Technology and must not be shared further without the customer\'s permission.', NOTE))
+    S.append(PageBreak())
+
+
 def contents(S, c):
     S.append(Paragraph('Contents', R.H1))
     r = Table([['']], colWidths=[FW], rowHeights=[3])
@@ -182,6 +196,12 @@ def ch_summary(S, c):
     S.append(Paragraph('What to do first', H2))
     bl = [f"<b>{E(x['control_id'])} {E(x['title'])}:</b> {E(x['recommendation'])}" for x in hi[:5]]
     bullets(S, bl or ['No high-severity gaps were found in the controls assessed.'])
+    wk = [x for x in c.checks if x['result'] == 'passed' and x['severity'] in ('High', 'Medium') and x['evidence_type'] != 'customer_stated'][:5]
+    if wk:
+        S.append(Paragraph('What is working', H2))
+        bullets(S, [f"<b>{E(x['control_id'])} {E(x['title'])}:</b> {E(x['observed'])}" for x in wk])
+    S.append(Paragraph('Decision requested', H2))
+    S.append(Paragraph(f"Nominate an owner for each of the {len(hi)} High-severity gaps so remediation can start within 30 days, and authorise the three practical tests (chapter {c.n('tests')}).", BODY))
     from reportlab.platypus import KeepTogether
     S.append(KeepTogether([Paragraph('Controls by domain', H2), stack([(f"{k} {v['name']}", [(v['passed'], GREEN), (v['gap'], RED), (v['not_assessed'] + v['not_applicable'], GREY)]) for k, v in c.run['summary']['domains'].items()], label_w=195)]))
     S.append(PageBreak())
@@ -219,6 +239,54 @@ def ch_cover(S, c):
                    [['<b>Total</b>', f"<b>{c.cov['total']}</b>", f"<b>{c.cov['passed']}</b>", f"<b>{c.cov['gap']}</b>", f"<b>{c.cov['not_assessed']}</b>", f"<b>{c.cov['not_applicable']}</b>"]],
                    [FW * .42, FW * .11, FW * .11, FW * .1, FW * .15, FW * .11], align_right=(1, 2, 3, 4, 5)))
     S.append(Paragraph(E(c.cov['note']), NOTE))
+    S.append(PageBreak())
+
+
+def ch_frame(S, c):
+    from m365_meta import FRAMEWORKS
+    h1(S, c.n('frame'), 'Framework Alignment', 'Which controls in this review relate to the frameworks customers and insurers ask about.')
+    callout(S, 'How to read this:', 'The mapping is at area level (for example "MFA for administrators"). It shows which of our controls bear on a framework area; it is not a compliance score or a pass rate for that framework. Control numbers and versions differ between benchmark releases, so confirm them against the version the customer uses.', color=ORANGE, bg=colors.HexColor('#fdf3e3'))
+    rows = [['Framework', 'Related controls', 'Passed', 'Gaps', 'Not assessed']]
+    detail = {}
+    for fw in FRAMEWORKS:
+        rel = [x for x in c.checks if any(f['framework'] == fw for f in x.get('frameworks', []))]
+        rows.append([E(fw), str(len(rel)), str(sum(1 for x in rel if x['result'] == 'passed')), str(sum(1 for x in rel if x['result'] == 'gap')), str(sum(1 for x in rel if x['result'] == 'not_assessed'))])
+        detail[fw] = rel
+    S.append(table(rows, [FW * .42, FW * .17, FW * .13, FW * .13, FW * .15], align_right=(1, 2, 3, 4)))
+    for fw in FRAMEWORKS:
+        areas = {}
+        for x in detail[fw]:
+            for f in x['frameworks']:
+                if f['framework'] == fw:
+                    areas.setdefault(f['area'], []).append(x)
+        if not areas:
+            continue
+        S.append(Paragraph(E(fw), H2))
+        S.append(table([['Area', 'Controls', 'Result']] + [[E(a), E(', '.join(x['control_id'] for x in xs)), ' '.join(tag(r) for r in sorted({x['result'] for x in xs}, key=['gap', 'not_assessed', 'passed', 'not_applicable'].index))] for a, xs in sorted(areas.items())], [FW * .4, FW * .35, FW * .25]))
+    S.append(PageBreak())
+
+
+EVIDENCE = [('Is multi-factor authentication required for all users?', ['CA-02', 'IDN-02']), ('Is multi-factor authentication required for administrators?', ['CA-03', 'IDN-01']), ('Is legacy authentication blocked?', ['IDN-03']),
+            ('Are administrator rights limited and reviewed?', ['PRV-01', 'PRV-03', 'PRV-04']), ('Are company laptops managed and compliant before they reach company data?', ['DEV-01', 'CA-04']), ('Are devices encrypted?', ['DEV-02']),
+            ('Is external sharing restricted?', ['COL-01']), ('Is audit logging available?', ['OBS-01']), ('Are security alerts reviewed and owned?', ['OBS-02', 'QST-06']), ('Is email spoofing protection in place?', ['EML-01']),
+            ('Are leavers removed promptly?', ['IDN-05', 'QST-03']), ('Is there a tested incident response procedure?', ['QST-01']), ('Are Microsoft 365 backups tested?', ['QST-07'])]
+
+
+def ch_evid(S, c):
+    h1(S, c.n('evid'), 'Evidence Pack', 'Answers to questions insurers, auditors and Cyber Essentials-style questionnaires commonly ask. Each answer points to the control and the source behind it; gaps are stated openly.')
+    rows = [['Question', 'Answer', 'Evidence']]
+    for q, ids in EVIDENCE:
+        xs = [c.by[i] for i in ids if i in c.by]
+        if any(x['result'] == 'gap' for x in xs):
+            ans = g('No: gap found', RED)
+        elif xs and all(x['result'] == 'passed' for x in xs):
+            ans = g('Yes: evidenced' + (' (customer stated)' if any(x['evidence_type'] == 'customer_stated' for x in xs) else ''), GREEN)
+        else:
+            ans = g('Not evidenced', MUTED)
+        ev = '; '.join(f"{x['control_id']} {x['result'].replace('_', ' ')} · {x['evidence_type'].replace('_', ' ')}" + (f" · {x['source_endpoint'][:48]}" if x['evidence_type'] != 'customer_stated' else '') for x in xs)
+        rows.append([E(q), ans, E(ev)])
+    S.append(table(rows, [FW * .36, FW * .17, FW * .47]))
+    S.append(Paragraph('"Customer stated" answers come from the customer and are not verified from the tenant. "Not evidenced" means we could not collect the evidence, not that the control is absent.', NOTE))
     S.append(PageBreak())
 
 
@@ -414,7 +482,17 @@ def ch_gaps(S, c):
         lines = [('Observed:', E(x['observed']), NAVY)]
         if x['items']:
             lines.append(('Affected:', sample(x['items'], 8), NAVY))
-        lines += [('Impact:', E(x['impact'] or 'Weaker protection than the expected control.'), RED), ('Fix:', E(x['recommendation']), GREEN),
+        conf = {'configuration': 'Verified from the tenant', 'activity': 'Verified from the tenant', 'customer_stated': 'Stated by the customer', 'tested': 'Control tested'}.get(x['evidence_type'], 'Manual review')
+        lines += [('Impact:', E(x['impact'] or 'Weaker protection than the expected control.'), RED), ('Fix:', E(x['recommendation']), GREEN)]
+        if x.get('effort_days'):
+            lines.append(('Effort / confidence:', f"{E(x['effort_days'])} working days (planning range) · {conf}", NAVY))
+        if x.get('user_impact'):
+            lines.append(('User impact:', E(x['user_impact']), NAVY))
+        if x.get('rollback'):
+            lines.append(('Rollback:', E(x['rollback']), NAVY))
+        if x.get('frameworks'):
+            lines.append(('Frameworks:', E('; '.join(f"{f['framework']}: {f['area']}" for f in x['frameworks'][:4])), MUTED))
+        lines += [
                   ('Evidence:', f"{E(x['evidence_type'])} · {E(x['source_endpoint'])} · rule {E(x['rule'])} v{E(x['rule_version'])} · {E((x['timestamp'] or '')[:16].replace('T', ' '))}", MUTED)]
         card(S, i, f"{x['control_id']} {x['title']}", f"{x['severity']}", lines)
     if not c.gaps:
@@ -430,8 +508,9 @@ def ch_road(S, c):
         if not xs:
             S.append(Paragraph('Nothing in this window.', NOTE))
             continue
-        S.append(table([['Control', 'Action', 'Owner', 'Due']] + [[f"<b>{E(x['control_id'])}</b> {E(x['title'])}", E(x['recommendation']), E((c.owners.get(x['control_id']) or {}).get('owner') or 'To be assigned'), E((c.owners.get(x['control_id']) or {}).get('due') or '')] for x in xs],
-                       [FW * .3, FW * .46, FW * .14, FW * .1]))
+        S.append(table([['Control', 'Action', 'Effort (days)', 'Owner', 'Due']] + [[f"<b>{E(x['control_id'])}</b> {E(x['title'])}", E(x['recommendation']), E(x.get('effort_days') or ''), E((c.owners.get(x['control_id']) or {}).get('owner') or 'To be assigned'), E((c.owners.get(x['control_id']) or {}).get('due') or '')] for x in xs],
+                       [FW * .27, FW * .4, FW * .1, FW * .13, FW * .1]))
+        S.append(Paragraph(f'Success measure: every {sev}-severity control above is re-assessed as passed in a new run. Effort is a planning range, not a quotation.', NOTE))
     S.append(Paragraph('Re-run this review after remediation; the portal compares runs and shows which controls changed.', NOTE))
     S.append(PageBreak())
 
@@ -480,6 +559,10 @@ def ch_basis(S, c):
                 'Microsoft guidance used for each control, its Graph endpoint, permission and licence requirement are in the permissions matrix of the portal and the Excel export.',
                 'Counts come from what Microsoft Graph returned at collection time. Where a list was cut at the safety limit the control says so and the count is a lower bound.',
                 'Findings are configuration and activity metadata. File, mail and chat content were not read.'])
+    S.append(Paragraph('Reference material reviewed', H2))
+    bullets(S, ['Microsoft Learn: Microsoft 365 Assessment tool, SharePoint document-processing adoption module (information architecture, content types, retention labels).', 'Inforcer tenant reports and assessments (framework-based checks and category reporting).',
+                'Apex Digital, Cambay Solutions and Brocent articles on what a Microsoft 365 assessment and security audit report covers (identity, collaboration, devices, email, governance, evidence packs).',
+                'The Microsoft Marketplace assessment offer could not be retrieved; its scope has not been reflected.', 'These were used to check coverage of this review, not copied. Items that cannot be read through Microsoft Graph are listed as not assessed with a fallback.'])
     S.append(Paragraph('Next steps', H2))
     steps = ['Agree owners and dates for every High-severity gap (chapter %d)' % c.n('road'), 'Grant the read-only permissions or provide the exports needed for the controls not assessed (chapter %d)' % c.n('na'),
              'Confirm which subsidiaries share this tenant and supply the subsidiary mapping', 'Run the three practical tests with written authorisation and record the evidence (chapter %d)' % c.n('tests'), 'Re-run the review after remediation and compare']
@@ -488,7 +571,7 @@ def ch_basis(S, c):
 
 
 FNS = {'summary': ch_summary, 'method': ch_method, 'cover': ch_cover, 'identity': ch_identity, 'ca': ch_ca, 'priv': ch_priv, 'apps': ch_apps, 'dev': ch_dev, 'data': ch_data, 'lic': ch_lic, 'subs': ch_subs, 'gaps': ch_gaps,
-       'road': ch_road, 'na': ch_na, 'tests': ch_tests, 'reg': ch_reg, 'basis': ch_basis}
+       'road': ch_road, 'frame': ch_frame, 'evid': ch_evid, 'na': ch_na, 'tests': ch_tests, 'reg': ch_reg, 'basis': ch_basis}
 
 
 def build_pdf(cust, run, tests=None, owners=None):
@@ -515,6 +598,7 @@ def build_pdf(cust, run, tests=None, owners=None):
                           PageTemplate(id='main', frames=[fr], onPage=hdr_ftr)])
     S = []
     cover(S, c)
+    doc_control(S, c)
     contents(S, c)
     for k, _, _ in c.chapters:
         try:
