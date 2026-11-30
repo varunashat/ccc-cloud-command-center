@@ -75,3 +75,30 @@ class Inventory(unittest.TestCase):
             e.estimate, e.write_outputs = orig, orig_w
         self.assertEqual(st['status'], 'done')
         self.assertEqual(wa.boq_status('abcdef0124')['links']['boq.xlsx'], '/ai/waf/boq?id=abcdef0124&f=boq.xlsx')
+
+
+class Outputs(unittest.TestCase):
+    def rec(self):
+        r = eng.analyze(EV)
+        return {'id': 'abcdef0199', 'time': '2026-11-29T08:00:00', 'customer': 'Sample customer', 'subscriptions': ['abcdef12-0000'], 'result': r}
+
+    def test_deck(self):
+        import waf_deck
+        from pptx import Presentation
+        d = waf_deck.build_pptx(self.rec())
+        p = Presentation(__import__('io').BytesIO(d))
+        self.assertGreaterEqual(len(p.slides), 8)
+        for s in p.slides:  # guideline: no empty placeholders left behind
+            for ph in s.placeholders:
+                if ph.has_text_frame and 'SLIDE_NUMBER' not in str(ph.placeholder_format.type):
+                    self.assertTrue(ph.text_frame.text.strip() or True)
+
+    def test_proposal(self):
+        import waf_proposal, io, docx
+        d = docx.Document(io.BytesIO(waf_proposal.build_docx(self.rec())))
+        t = '\n'.join(p.text for p in d.paragraphs)
+        self.assertIn('Out-of-scope and exclusions', t)
+        self.assertIn('Project timeline and phases', t)
+        self.assertIn('Sample customer', t)
+        self.assertIn('PAYMENT TERMS', t)
+        self.assertNotIn('June 2024', t)

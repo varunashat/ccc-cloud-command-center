@@ -13,7 +13,7 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
-from reportlab.platypus import BaseDocTemplate, Frame, KeepTogether, PageBreak, PageTemplate, Paragraph, Spacer, Table, TableStyle
+from reportlab.platypus import Flowable, BaseDocTemplate, Frame, KeepTogether, PageBreak, PageTemplate, Paragraph, Spacer, Table, TableStyle
 
 import waf_charts as ch
 import waf_cost as wc
@@ -29,10 +29,10 @@ except Exception:
     F, FB, FI = 'Helvetica', 'Helvetica-Bold', 'Helvetica-Oblique'
 ch.use_font(F, FB)
 
-NAVY, BLUE, GREEN, ORANGE, RED = (colors.HexColor(h) for h in ('#1f3864', '#0b6bcb', '#1a7a1a', '#d97a00', '#c0392b'))
+NAVY, BLUE, GREEN, ORANGE, RED = (colors.HexColor(h) for h in ('#0a408b', '#1b87c4', '#1a7a1a', '#d97a00', '#c0392b'))
 INK, MUTED, RULE = colors.HexColor('#262626'), colors.HexColor('#5f6b7a'), colors.HexColor('#d5dbe3')
-TILE_BLUE, TILE_GREEN, ROW_ALT, CARD_BG = colors.HexColor('#e8f1fb'), colors.HexColor('#e5f1e5'), colors.HexColor('#f3f6fa'), colors.HexColor('#f4f5f7')
-BAR_DARK, BAR_LIGHT, BAR_GREEN, BAR_GREEN_L = colors.HexColor('#0a6ed1'), colors.HexColor('#a7cdf2'), colors.HexColor('#188038'), colors.HexColor('#8ec18e')
+TILE_BLUE, TILE_GREEN, ROW_ALT, CARD_BG = colors.HexColor('#eef8ff'), colors.HexColor('#e5f1e5'), colors.HexColor('#f5fafe'), colors.HexColor('#f4f5f7')
+BAR_DARK, BAR_LIGHT, BAR_GREEN, BAR_GREEN_L = colors.HexColor('#0a408b'), colors.HexColor('#9ed8f1'), colors.HexColor('#188038'), colors.HexColor('#8ec18e')
 PAGE_W, PAGE_H = A4
 LM = RM = 18 * mm
 FW = PAGE_W - LM - RM
@@ -80,7 +80,7 @@ def rng(a, b, cur='$'):
 def h1(S, num, title, sub=None):
     S.append(Paragraph(f'{num}.&nbsp;&nbsp;{E(title)}', H1))
     r = Table([['']], colWidths=[FW], rowHeights=[3])
-    r.setStyle(TableStyle([('LINEABOVE', (0, 0), (-1, 0), 2, GREEN), ('TOPPADDING', (0, 0), (-1, -1), 0), ('BOTTOMPADDING', (0, 0), (-1, -1), 0)]))
+    r.setStyle(TableStyle([('LINEABOVE', (0, 0), (-1, 0), 2, colors.HexColor('#25aadd')), ('TOPPADDING', (0, 0), (-1, -1), 0), ('BOTTOMPADDING', (0, 0), (-1, -1), 0)]))
     S.append(Spacer(1, 3))
     S.append(r)
     if sub:
@@ -298,13 +298,38 @@ class Ctx:
         return self.num[k]
 
 
+class Band(Flowable):
+    """Dark navy brand band with the Noventiq logo, drawn on the cover."""
+    def __init__(self, w, h=34 * mm):
+        super().__init__()
+        self.width, self.height = w, h
+
+    def wrap(self, aw, ah):
+        return self.width, self.height
+
+    def draw(self):
+        cv = self.canv
+        cv.setFillColor(colors.HexColor('#0c2345'))
+        cv.rect(0, 0, self.width, self.height, stroke=0, fill=1)
+        cv.setFillColor(colors.HexColor('#25aadd'))
+        cv.rect(0, 0, self.width, 1.6 * mm, stroke=0, fill=1)
+        try:
+            lp = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'assets', 'noventiq_logo_white.png')
+            cv.drawImage(lp, 8 * mm, self.height / 2 - 6.5 * mm + 1 * mm, height=13 * mm, width=13 * mm * 408 / 80, mask='auto')
+        except Exception:
+            cv.setFillColor(colors.white)
+            cv.setFont(FB, 16)
+            cv.drawString(8 * mm, self.height / 2 - 3, 'NOVENTIQ')
+
+
 def cover(S, c):
-    S.append(Spacer(1, 62 * mm))
+    S.append(Band(FW))
+    S.append(Spacer(1, 28 * mm))
     S.append(Paragraph(f'<font name="{FB}" size="9.5" color="{BLUE.hexval()}">{"&nbsp;&nbsp;&nbsp;".join(" ".join(E(w)) for w in c.customer.upper().split())}</font>', st('eb', leading=14)))
     S.append(Spacer(1, 10))
     S.append(Paragraph('Azure Well-Architected &amp; Cost Optimization Assessment' if c.has_cost else 'Azure Well-Architected Assessment', st('ct', fontName=FB, fontSize=29, leading=34, textColor=NAVY)))
     r = Table([['']], colWidths=[FW], rowHeights=[3])
-    r.setStyle(TableStyle([('LINEABOVE', (0, 0), (-1, 0), 2, GREEN)]))
+    r.setStyle(TableStyle([('LINEABOVE', (0, 0), (-1, 0), 2, colors.HexColor('#25aadd'))]))
     S.append(r)
     s = c.sum
     if c.has_cost:
@@ -315,7 +340,7 @@ def cover(S, c):
         S.append(Paragraph('Findings across reliability, security, cost, operations and performance, with the network traced end to end', st('cs', fontSize=12.5, leading=17, textColor=MUTED, spaceBefore=6, spaceAfter=12)))
         sm = c.res['summary']
         tiles(S, [(str(sm['findings']), 'findings', 'navy'), (str(sm['high']), 'high severity', 'navy'), (str(sm['resources']), 'resources analysed', 'green')], big=21)
-    S.append(Spacer(1, 52 * mm))
+    S.append(Spacer(1, 36 * mm))
     sm = c.res['summary']
     regions = (c.A.get('estate') or {}).get('regions')
     S.append(Paragraph('Scope', st('sc', fontName=FB, fontSize=9.5, textColor=NAVY, spaceAfter=2)))
@@ -404,7 +429,7 @@ def ch_spend(S, c):
         S.append(col_chart([(mn.get(t['month'][5:7], t['month']) + ('\nspike' if t['spike'] else ''), t['cost'], colors.HexColor('#e08a00') if t['spike'] else BAR_DARK) for t in tr], fmt=lambda v: kmoney(v, c.cur), h=170))
     tot = sum(v for _, v in k['categories']) or 1
     top5 = sum(v for _, v in cats[:5])
-    callout(S, 'Insight:', f"The top five categories ({', '.join(n for n, _ in cats[:5])}) make up {round(100 * top5 / tot)}% of the bill, so that is where optimisation starts.", BLUE, colors.HexColor('#e8f1fb'))
+    callout(S, 'Insight:', f"The top five categories ({', '.join(n for n, _ in cats[:5])}) make up {round(100 * top5 / tot)}% of the bill, so that is where optimisation starts.", BLUE, colors.HexColor('#eef8ff'))
     tb = []
     if len(tr) >= 2:
         sp = [t for t in tr if t['spike']]
@@ -424,7 +449,7 @@ def ch_spend(S, c):
         rows = [['#', 'Service / meter', 'Category', 'Cost', '% of spend']] + [[str(i), E(m['meter']), E(m['category']), money(m['cost'], c.cur), f"{m['pct']}%"] for i, m in enumerate(tm, 1)]
         S.append(table(rows, [FW * .06, FW * .5, FW * .18, FW * .12, FW * .14], align_right=(3, 4)))
         tot10 = sum(m['cost'] for m in tm)
-        callout(S, 'Takeaway:', f"These {len(tm)} meters cost {money(tot10, c.cur)} in 30 days, {round(100 * tot10 / max(1, c.sum['spend']))}% of the total bill. A small number of meters drives most of the cost, so a focused plan delivers most of the savings quickly.", BLUE, colors.HexColor('#e8f1fb'))
+        callout(S, 'Takeaway:', f"These {len(tm)} meters cost {money(tot10, c.cur)} in 30 days, {round(100 * tot10 / max(1, c.sum['spend']))}% of the total bill. A small number of meters drives most of the cost, so a focused plan delivers most of the savings quickly.", BLUE, colors.HexColor('#eef8ff'))
     S.append(PageBreak())
 
 
@@ -505,7 +530,7 @@ def ch_ri(S, c):
         bl.append(f"Hold the {r['stopped']} stopped VMs (e.g. {E(', '.join(r['stopped_names'][:3]))}): decommission or confirm before committing.")
     bl.append('Rightsize first, then purchase at shared scope across subscriptions so the discount follows the VMs.')
     bullets(S, bl)
-    callout(S, 'Note:', f"These savings overlap with the Commitment discounts lever and are not additive to the totals in this report. {E(r['basis'])}", BLUE, colors.HexColor('#e8f1fb'))
+    callout(S, 'Note:', f"These savings overlap with the Commitment discounts lever and are not additive to the totals in this report. {E(r['basis'])}", BLUE, colors.HexColor('#eef8ff'))
     S.append(PageBreak())
 
 
@@ -538,7 +563,7 @@ def ch_apps(S, c):
         tiles(S, [(money(12 * a['ri_save'], c.cur), f"cost saved per year from 3-yr reservations on {a['v3']} Premium v3 apps", 'green')], widths=[FW * .5])
     S.append(Paragraph('Remediation', H2))
     bullets(S, [f"Consolidate the {a['n']} apps into fewer App Service plans, subject to compatibility and utilisation.", 'Right-tier: CPU analysis may show that Premium SKUs are not required.', 'Remove stopped apps if no longer needed.'])
-    callout(S, 'Takeaway:', f"Reservations save {money(a['ri_save'], c.cur)} per month; consolidating plans first lowers hosting cost further.", BLUE, colors.HexColor('#e8f1fb'))
+    callout(S, 'Takeaway:', f"Reservations save {money(a['ri_save'], c.cur)} per month; consolidating plans first lowers hosting cost further.", BLUE, colors.HexColor('#eef8ff'))
     S.append(PageBreak())
 
 
@@ -586,7 +611,7 @@ def ch_down(S, c):
     h1(S, c.n('down'), 'Downtime & Change-Window Plan', 'Where downtime is needed, how long it takes, and when to schedule it. Durations are estimated per resource.')
     tiles(S, [(f"{s['nodown_n']} of {s['n_ops']}", 'actions need no downtime', 'blue'), (f"up to {kmoney(s['nodown_opt'], c.cur)}", 'monthly saving from zero-downtime actions', 'green'), (str(s['win_n']), 'actions need a planned window', 'blue')])
     S.append(table([['Change', 'Impacted resources', 'Why downtime is needed', 'Est. downtime']] + [[E(r['change']), E(r['resources']), E(r['why']), g(r['down'], ORANGE)] for r in d], [FW * .22, FW * .28, FW * .32, FW * .18]))
-    callout(S, 'Approach:', 'Run all downtime changes in off-business hours or weekend windows, with a backup or snapshot taken first and a rollback plan agreed.', BLUE, colors.HexColor('#e8f1fb'))
+    callout(S, 'Approach:', 'Run all downtime changes in off-business hours or weekend windows, with a backup or snapshot taken first and a rollback plan agreed.', BLUE, colors.HexColor('#eef8ff'))
     S.append(PageBreak())
 
 
@@ -737,7 +762,7 @@ def ch_inv(S, c):
         cur = '$' if bs['currency'] == 'USD' else bs['currency'] + ' '
         tiles(S, [(str(bs['lines']), 'priced BOQ lines', 'blue'), (money(bs['monthly_payg'], cur), 'per month, pay-as-you-go', 'blue'), (money(bs['monthly_rec'], cur), 'per month, recommended mix', 'green')], big=19)
         link = f"{base}/ai/waf/boq?id={c.rec['id']}&amp;f="
-        bullets(S, [f'<a href="{link}boq.xlsx" color="#0b6bcb">Download the BOQ workbook (Excel)</a> and <a href="{link}boq.html" color="#0b6bcb">open the BOQ page</a>. Sign in to Cloud Command Center first.',
+        bullets(S, [f'<a href="{link}boq.xlsx" color="#0a408b">Download the BOQ workbook (Excel)</a> and <a href="{link}boq.html" color="#0a408b">open the BOQ page</a>. Sign in to Cloud Command Center first.',
                     'Prices are Microsoft public list prices from the Azure Retail Prices API. EA, CSP and negotiated discounts and taxes are not applied.',
                     'Resources with no list-price mapping are carried at their actual billed cost for the last 30 days, so the BOQ total ties back to real spend.'])
     else:
@@ -803,7 +828,7 @@ def build_pdf(rec):
         cv.setLineWidth(.5)
         cv.line(LM, PAGE_H - 14 * mm, PAGE_W - RM, PAGE_H - 14 * mm)
         cv.line(LM, 14 * mm, PAGE_W - RM, 14 * mm)
-        cv.drawString(LM, 9.5 * mm, f'Confidential – prepared for {c.customer}')
+        cv.drawString(LM, 9.5 * mm, f'Noventiq | Seven Seas Technology  ·  Confidential – prepared for {c.customer}')
         cv.drawRightString(PAGE_W - RM, 9.5 * mm, f'Page {doc.page}')
         cv.restoreState()
 

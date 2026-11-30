@@ -605,7 +605,7 @@ def install(handler_cls):
     if getattr(handler_cls, '_waf_installed', False):
         return
     real_get, real_post = handler_cls.do_GET, handler_cls.do_POST
-    G = ('/waf-assessment', '/ai/waf/tenants', '/ai/waf/subs', '/ai/waf/state', '/ai/waf/result', '/ai/waf/history', '/ai/waf/pdf', '/ai/waf/xlsx', '/ai/waf/topology', '/ai/waf/boq')
+    G = ('/waf-assessment', '/ai/waf/tenants', '/ai/waf/subs', '/ai/waf/state', '/ai/waf/result', '/ai/waf/history', '/ai/waf/pdf', '/ai/waf/xlsx', '/ai/waf/topology', '/ai/waf/boq', '/ai/waf/pptx', '/ai/waf/proposal')
 
     def do_GET(self):
         path, _, qs = self.path.partition('?')
@@ -667,6 +667,12 @@ def install(handler_cls):
                 return self.send_raw(200, svg.encode(), 'image/svg+xml', 'no-store')
             if path == '/ai/waf/pdf':
                 data, ctype, name = build_pdf(rec), 'application/pdf', f'WAF_assessment_{rid}.pdf'
+            elif path == '/ai/waf/pptx':
+                import waf_deck
+                data, ctype, name = waf_deck.build_pptx(rec), 'application/vnd.openxmlformats-officedocument.presentationml.presentation', f'WAF_executive_presentation_{rid}.pptx'
+            elif path == '/ai/waf/proposal':
+                import waf_proposal
+                data, ctype, name = waf_proposal.build_docx(rec), 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', f'Noventiq_proposal_{rid}.docx'
             else:
                 tmp = _root() / ('x-' + rid + '.xlsx')
                 export_xlsx(rec, tmp)
