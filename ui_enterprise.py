@@ -4,8 +4,8 @@ import json
 from pathlib import Path
 
 DIR = Path(__file__).resolve().parent / 'ui'
-TAGS = '<link rel="stylesheet" href="/ui/enterprise.css?v=3">'
-SCRIPT = '<script src="/ui/enterprise.js?v=3" defer></script>'
+TAGS = '<link rel="stylesheet" href="/ui/enterprise.css?v=4">'
+SCRIPT = '<script src="/ui/enterprise.js?v=4" defer></script>'
 
 
 def decorate(body, user=None):
