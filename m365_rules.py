@@ -295,7 +295,70 @@ def r_lic_inactive(f, ref):
 
 
 def r_lic_overlap(f, ref):
-    return R('not_assessed', 'Overlap needs a mapping of service plans to products that this release does not hold; the licence worksheet is exported for manual review.')
+    sk = {x['sku']: x for x in _items(f, 'skus')}
+    out = []
+    for u in users_members(f):
+        have = [sk[i] for i in set(u['skus']) if i in sk]
+        for i in range(len(have)):
+            for j in range(i + 1, len(have)):
+                shared = set(have[i]['plans']) & set(have[j]['plans'])
+                if len(shared) >= 5:
+                    out.append({'user': u['upn'], 'skus': [have[i]['part'], have[j]['part']], 'shared_plans': len(shared)})
+    n = len(users_members(f))
+    return R('passed' if not out else 'gap', f'{len(out)} of {n} enabled members hold two SKUs that share 5 or more service plans (indicative; legitimate add-ons are not modelled).', num=n - len(out), den=n, items=out,
+             impact='Paying twice for the same capability.', rec='Check each pair against the Microsoft licensing guide and remove the redundant SKU.')
+
+
+def r_priv_groups(f, ref):
+    gs = _items(f, 'groups')
+    if not gs:
+        return R('passed', 'No group holds a privileged directory role.')
+    err = [g for g in gs if g.get('error')]
+    users = {}
+    for g in gs:
+        for m in g.get('members') or []:
+            if m['type'] == 'user':
+                users.setdefault(m['upn'] or m['id'], set()).update(g['roles'])
+    guests = [u for u, m in [(g2['upn'] or g2['id'], g2) for gg in gs for g2 in (gg.get('members') or []) if g2['type'] == 'user' and g2.get('user_type') == 'Guest']]
+    items = [{'user': u, 'roles': sorted(r)} for u, r in users.items()]
+    obs = f'{len(gs)} groups hold privileged roles and give {len(users)} users privileged access through membership ({len(guests)} guests).' + (f' {len(err)} groups could not be expanded.' if err else '')
+    return R('gap' if guests or len(users) > 15 else 'passed', obs, items=items, impact='Anyone who can edit these groups can grant themselves a privileged role, and members are often missed in role reviews.',
+             rec='Use role-assignable groups, review membership and owners, and keep guests out.')
+
+
+def _dns_items(f):
+    return _items(f, 'dns')
+
+
+def r_email_dns(f, ref):
+    d = [x for x in _dns_items(f) if not x.get('error')]
+    mail = [x for x in d if x['mx'] or x['spf']]
+    bad = []
+    for x in mail:
+        if not x['spf']:
+            bad.append(f"{x['domain']}: no SPF record")
+        elif any(t.rstrip().endswith('+all') or t.rstrip().endswith(' ?all') for t in x['spf']):
+            bad.append(f"{x['domain']}: SPF is permissive")
+        if not x['dmarc']:
+            bad.append(f"{x['domain']}: no DMARC record")
+        elif not any('p=quarantine' in t.lower().replace(' ', '') or 'p=reject' in t.lower().replace(' ', '') for t in x['dmarc']):
+            bad.append(f"{x['domain']}: DMARC policy is p=none")
+    if not mail:
+        return R('not_applicable', 'No verified domain publishes MX or SPF records.')
+    return R('passed' if not bad else 'gap', f'{len(mail)} mail domains checked in public DNS (SPF, DMARC, MX only; DKIM and Microsoft protection policies are not assessed). {len(bad)} issues.', ev='configuration', items=bad,
+             impact='Spoofed mail from your domains is accepted by receivers.', rec='Publish a strict SPF record and a DMARC policy of quarantine or reject.')
+
+
+def r_alert_posture(f, ref):
+    a = _items(f, 'alerts')
+    if not a:
+        return R('not_assessed', 'No alerts were returned. That could mean a quiet tenant or no Defender workload feeding alerts, so it is not treated as a pass. Run the authorised alert test (O).', ev='activity')
+    op = [x for x in a if x['status'] in ('new', 'inProgress')]
+    old = [x for x in op if (_age(x['created'], ref) or 0) > 7]
+    un = [x for x in op if not x['assigned']]
+    return R('passed' if not old and len(un) <= len(op) * 0.2 else 'gap', f'{len(a)} recent alerts; {len(op)} open, {len(old)} open for more than 7 days, {len(un)} open with no owner assigned. Notification recipients, SIEM ingestion and retention are not visible here.',
+             ev='activity', num=len(op) - len(old), den=len(op) or None, items=[{'title': x['title'], 'sev': x['sev'], 'created': x['created'], 'service': x['service']} for x in old][:CAP],
+             impact='Alerts nobody owns are not investigated.', rec='Assign every alert an owner and agree a response time.')
 
 
 SEC_PLANS = ('AAD_PREMIUM_P2', 'AAD_PREMIUM', 'INTUNE_A', 'WINDEFATP', 'ATP_ENTERPRISE', 'MIP_S_CLP1', 'M365_ADVANCED_AUDIT')
@@ -315,7 +378,7 @@ def r_tests(f, ref):
 
 
 RULES = {k[2:]: v for k, v in globals().items() if k.startswith('r_') and callable(v)}
-RULES.update({'baseline_protection': r_baseline, 'risk_policies': r_risk, 'tenant_settings': r_tenant, 'pim_usage': r_pim, 'app_risky_perms': r_app_risky, 'dev_encryption': r_dev_enc,
+RULES.update({'priv_groups': r_priv_groups, 'email_dns': r_email_dns, 'alert_posture': r_alert_posture, 'baseline_protection': r_baseline, 'risk_policies': r_risk, 'tenant_settings': r_tenant, 'pim_usage': r_pim, 'app_risky_perms': r_app_risky, 'dev_encryption': r_dev_enc,
               'spo_sharing': r_spo, 'hybrid_sync': r_hybrid, 'audit_available': r_audit, 'lic_unused_security': r_lic_security})
 HIGH_D = {'Directory.ReadWrite.All', 'RoleManagement.ReadWrite.Directory', 'Mail.ReadWrite', 'Mail.Send', 'Files.ReadWrite.All', 'Sites.ReadWrite.All', 'User.ReadWrite.All', 'Application.ReadWrite.All', 'full_access_as_user',
           'MailboxSettings.ReadWrite', 'Contacts.ReadWrite', 'Chat.ReadWrite.All'}
@@ -342,6 +405,10 @@ def evaluate(facts, ref=None, tenant='', customer=''):
             deps = ['skus']
         if name == 'pim_usage':
             deps = ['role_assign', 'role_elig']
+        if name == 'lic_overlap':
+            deps = ['users', 'skus']
+        if name == 'priv_groups':
+            deps = ['role_assign', 'groups']
         if name == 'legacy_auth':
             deps = ['ca', 'secdef']
         bad = [d for d in deps if (facts.get(d) or {}).get('status') not in ('ok', 'partial')]
@@ -376,14 +443,15 @@ def coverage(checks):
 
 
 def by_subsidiary(facts):
-    """Per-subsidiary view from the directory attribute companyName only. Devices carry no company attribute, so they are not split."""
+    """Per-subsidiary view from the directory attribute companyName only. A device is attributed to the subsidiary of its primary user (userPrincipalName); shared or userless devices are listed separately."""
     users = _items(facts, 'users')
     mfa = {x['id']: x for x in _items(facts, 'mfa')}
     admins = {x['id'] for x in _items(facts, 'role_assign') if x['privileged'] and x['type'] == 'user'}
     out = {}
+    comp = {(u['upn'] or '').lower(): (u['company'] or '(unattributed)') for u in users}
     for u in users:
         k = u['company'] or '(unattributed)'
-        d = out.setdefault(k, {'subsidiary': k, 'users': 0, 'enabled_members': 0, 'guests': 0, 'mfa_registered': 0, 'mfa_checked': 0, 'privileged': 0})
+        d = out.setdefault(k, {'subsidiary': k, 'users': 0, 'enabled_members': 0, 'guests': 0, 'mfa_registered': 0, 'mfa_checked': 0, 'privileged': 0, 'devices': 0, 'devices_noncompliant': 0})
         d['users'] += 1
         if u['type'] == 'Guest':
             d['guests'] += 1
@@ -395,4 +463,9 @@ def by_subsidiary(facts):
                 d['mfa_registered'] += 1 if m['mfa'] else 0
         if u['id'] in admins:
             d['privileged'] += 1
+    for dv in _items(facts, 'devices'):
+        k = comp.get(dv.get('upn') or '', '(no primary user / unattributed)')
+        d = out.setdefault(k, {'subsidiary': k, 'users': 0, 'enabled_members': 0, 'guests': 0, 'mfa_registered': 0, 'mfa_checked': 0, 'privileged': 0, 'devices': 0, 'devices_noncompliant': 0})
+        d['devices'] += 1
+        d['devices_noncompliant'] += 1 if dv['state'] != 'compliant' else 0
     return sorted(out.values(), key=lambda x: -x['users'])

@@ -42,6 +42,10 @@ ENDPOINTS = {
     'signins': dict(path='/v1.0/auditLogs/signIns?$top=1', scopes=['AuditLog.Read.All'], roles=['Reports Reader', 'Security Reader', 'Security Administrator'], consent=True, licence='Entra ID P1 or P2 for sign-in logs', verified=False, doc=LEARN + 'signin-list'),
     'spo': dict(path='/v1.0/admin/sharepoint/settings', scopes=['SharePointTenantSettings.Read.All'], roles=['SharePoint Administrator', 'Global Reader'], consent=True, licence='SharePoint Online',
                 verified=False, doc=LEARN + 'sharepointsettings-get'),
+    'alerts': dict(path='/v1.0/security/alerts_v2?$top=100', scopes=['SecurityAlert.Read.All'], roles=['Security Reader', 'Security Administrator', 'Global Reader'], consent=True, licence='Defender XDR or Defender for Office 365 / Endpoint / Identity / Cloud Apps for alerts to exist',
+                   verified=True, doc=LEARN + 'security-list-alerts_v2'),
+    'groups': dict(path='/v1.0/groups/{id}/transitiveMembers', scopes=['GroupMember.Read.All'], roles=['Directory Readers', 'Global Reader'], consent=True, licence='None', verified=True, doc=LEARN + 'group-list-transitivemembers'),
+    'dns': dict(path='DNS-over-HTTPS TXT lookup of each verified domain (public data, no tenant access)', scopes=[], roles=[], consent=False, licence='None', verified=True, doc='https://learn.microsoft.com/en-us/defender-office-365/email-authentication-about'),
 }
 
 _NA = 'Not collected in this release'
@@ -92,6 +96,8 @@ CONTROLS = [
     _c('PRV-03', 'D', 'Guests and workload identities in privileged roles', 'No guest or service principal holds a privileged directory role without a documented reason', 'role_assign', 'implemented', 'priv_nonusers', sev='High'),
     _c('PRV-04', 'D', 'Access reviews exist', 'Access reviews cover privileged roles and guests', 'access_reviews', 'implemented', 'access_reviews', sev='Medium', licence='Entra ID Governance or P2'),
     _c('PRV-05', 'D', 'Onboarding, mover and leaver controls', 'Leaver accounts are disabled promptly; privileges are removed on role change', 'users', 'planned', None, limits='Needs HR feed evidence and business-owner input.', fallback='Customer provides the leaver process and a sample.'),
+    _c('PRV-06', 'D', 'Privileged roles held through groups', 'Role-assignable groups are known; members of groups holding privileged roles are reviewed', 'groups', 'implemented', 'priv_groups', sev='High', collector='groups',
+       limits='Expands transitive members of groups that hold privileged roles (first 50 groups). Group-based access to SharePoint sites, Teams and apps is not expanded.', fallback='Customer exports group membership for privileged and site-owner groups.'),
     # E enterprise apps
     _c('APP-01', 'E', 'High-risk delegated consent grants', 'No tenant-wide grant of a high-risk delegated scope to an unreviewed application', 'grants', 'implemented', 'risky_grants', sev='High'),
     _c('APP-02', 'E', 'User-to-application assignments and effective access', 'Assignments are known and reviewed', 'apps', 'planned', None,
@@ -110,8 +116,8 @@ CONTROLS = [
     _c('DEV-05', 'G', 'Defender for Endpoint coverage and endpoint vulnerabilities', 'Managed devices are onboarded and healthy', 'devices', 'planned', None,
        limits='Needs the Defender for Endpoint API (separate resource and permissions).', fallback='Defender portal export.'),
     # H email
-    _c('EML-01', 'H', 'Mail protection policies, forwarding, delegation, transport rules, SPF/DKIM/DMARC', 'Controls match Microsoft protection guidance', None, 'planned', None, guidance=MDO,
-       limits='Graph does not expose these workload settings. They need Exchange Online and Defender for Office 365 APIs, or Configuration Analyzer output.', fallback='Customer exports Configuration Analyzer results and DNS records.'),
+    _c('EML-01', 'H', 'Mail protection policies, forwarding, delegation, transport rules, SPF/DKIM/DMARC', 'SPF, DMARC and MX are published for every verified domain; policy settings match Microsoft protection guidance', 'dns', 'partial', 'email_dns', guidance=MDO, sev='High',
+       limits='Only public DNS records (SPF, DMARC, MX) are checked. DKIM selectors, anti-phishing, Safe Links/Attachments, forwarding, delegation and transport rules are not exposed by Graph v1.0 and are NOT assessed.', fallback='Customer exports Configuration Analyzer results and the Exchange transport rule / forwarding report.'),
     # I collaboration
     _c('COL-01', 'I', 'External sharing level in SharePoint', 'Anyone (anonymous) links are not enabled tenant-wide', 'spo', 'implemented', 'spo_sharing', sev='High', limits='Per-site overrides are not read in this release.'),
     _c('COL-02', 'I', 'Sensitivity labels, DLP, retention, records and eDiscovery readiness', 'Configured and in use', None, 'planned', None, limits='No complete Graph surface for DLP. Document and mail content is not collected by default.', fallback='Purview compliance portal export; separately approved content inspection.'),
@@ -122,13 +128,13 @@ CONTROLS = [
     _c('PPL-01', 'K', 'Power Platform and Copilot governance', 'Environments, DLP, connectors, agents and knowledge sources are governed', None, 'planned', None, limits='Power Platform admin and Copilot APIs are separate; not collected in this release.', fallback='Power Platform admin centre export.'),
     # L observability
     _c('OBS-01', 'L', 'Directory audit and sign-in logs are available', 'Audit and sign-in records can be read', 'audit', 'implemented', 'audit_available', sev='High', limits='Retention length cannot be read from Graph. Configured monitoring is separate from proof of ingestion and alerting.'),
-    _c('OBS-02', 'L', 'Alerts, ingestion and investigation ownership', 'Alerts reach a named owner; logs reach a SIEM; retention meets policy', None, 'planned', None, limits='Needs an alert test and customer statement.', fallback='Authorised alert test (see O).'),
+    _c('OBS-02', 'L', 'Alerts, ingestion and investigation ownership', 'Alerts reach a named owner; logs reach a SIEM; retention meets policy', 'alerts', 'partial', 'alert_posture', sev='High', limits='Reads Defender XDR alerts: volume, severity, unresolved age and whether an owner is assigned. Who receives notifications, SIEM ingestion and retention are not visible in Graph and are NOT assessed.', fallback='Authorised alert test (see O) and a customer statement of recipients and retention.'),
     # M resilience
     _c('RES-01', 'M', 'Microsoft 365 backup and recovery', 'Backup coverage, retention versus recovery objectives and restore-test evidence', None, 'planned', None, limits='Recycle bins and retention are not a backup strategy. Needs customer evidence and a restore test.', fallback='Restore-test evidence workflow.'),
     # N licensing
     _c('LIC-01', 'N', 'Purchased, assigned and available licences', 'Unassigned units are minimised', 'skus', 'implemented', 'lic_unassigned', sev='Medium'),
     _c('LIC-02', 'N', 'Licensed users who have been inactive', 'Licensed accounts inactive for more than 90 days are reviewed', 'users', 'implemented', 'lic_inactive', sev='Medium', limits='Review candidates only. Never remove a licence automatically.'),
-    _c('LIC-03', 'N', 'Overlapping licence bundles', 'No user holds two overlapping Microsoft 365 suites', 'users', 'implemented', 'lic_overlap', sev='Low'),
+    _c('LIC-03', 'N', 'Overlapping licence bundles', 'No user holds two overlapping Microsoft 365 suites', 'users', 'implemented', 'lic_overlap', sev='Low', collector='skus', limits='Indicative: flags users holding two SKUs that share several service plans. Entitlement rules (add-ons that legitimately stack) are not modelled, so confirm each against the Microsoft licensing guide.', fallback='Customer licence assignment export.'),
     _c('LIC-04', 'N', 'Purchased security capability that is not used', 'Entra ID P2 capability is in use when licensed', 'skus', 'implemented', 'lic_unused_security', sev='Medium', limits='Only Entra ID P2 is checked in this release.'),
     # O practical validation
     _c('VAL-01', 'O', 'Authorised practical tests (MFA, unmanaged device, data protection, alert, recovery)', 'Test plan agreed, executed under authorisation, evidence stored, retested', None, 'implemented', 'tests',

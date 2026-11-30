@@ -4,13 +4,13 @@ A collector that did not return ok is never treated as a clean result; the rules
 import m365_catalog as cat
 from m365_graph import Cancelled, Graph, GraphError, now
 
-PRIV_ROLES = {  # built-in role template ids treated as privileged
+PRIV_ROLES = {  # built-in role template ids treated as privileged; all 14 checked against Microsoft Learn (Entra built-in roles) on 2026-11-30
     '62e90394-69f5-4237-9190-012177145e10': 'Global Administrator', 'e8611ab8-c189-46e8-94e1-60213ab1f814': 'Privileged Role Administrator', '194ae4cb-b126-40b2-bd5b-6091b380977d': 'Security Administrator',
     '29232cdf-9323-42fd-ade2-1d097af3e4de': 'Exchange Administrator', 'f28a1f50-f6e7-4571-818b-6a12f2af6b6c': 'SharePoint Administrator', 'fe930be7-5e62-47db-91af-98c3a49a38b1': 'User Administrator',
     'b1be1c3e-b65d-4f19-8427-f6fa0d97feb9': 'Conditional Access Administrator', '9b895d92-2cd3-44c7-9d02-a6ac2d5ea5c3': 'Application Administrator', '158c047a-c907-4556-b7ef-446551a6b5f7': 'Cloud Application Administrator',
     'c4e39bd9-1100-46d3-8c65-fb160da0071f': 'Authentication Administrator', '7be44c8a-adaf-4e2a-84d6-ab2649e08a13': 'Privileged Authentication Administrator', '3a2c62db-5318-420d-8d74-23affee5d9d5': 'Intune Administrator',
     '729827e3-9c14-49f7-bb1b-9608f156bbb8': 'Helpdesk Administrator', '8ac3fc64-6eca-42ea-9e69-59f4c7b60eb2': 'Hybrid Identity Administrator'}
-HIGH_RISK_APP_ROLES = {  # Microsoft Graph application permission ids that allow broad write or tenant control
+HIGH_RISK_APP_ROLES = {  # Microsoft Graph application permission ids that allow broad write or tenant control; all 7 checked against the Graph permissions reference on 2026-11-30
     '19dbc75e-c2e2-444c-a770-ec69d8559fc7': 'Directory.ReadWrite.All', '9e3f62cf-ca93-4989-b6ce-bf83c28f9fe8': 'RoleManagement.ReadWrite.Directory', '741f803b-c850-494e-b5df-cde7c675a1ca': 'User.ReadWrite.All',
     '1bfefb4e-e0b5-418b-a88f-73c46d2cc8e9': 'Application.ReadWrite.All', 'e2a3a72e-5f79-4c64-b1b1-878b674786c9': 'Mail.ReadWrite', '75359482-378d-4052-8f01-80520e7db3cd': 'Files.ReadWrite.All',
     '06b708a9-e830-4db3-a914-8e69da51d44f': 'AppRoleAssignment.ReadWrite.All'}
@@ -134,9 +134,9 @@ def c_grants(g):
 
 
 def c_devices(g):
-    items, trunc = g.pages('/v1.0/deviceManagement/managedDevices?$select=id,deviceName,operatingSystem,osVersion,complianceState,isEncrypted,lastSyncDateTime,managedDeviceOwnerType,managementAgent&$top=500')
+    items, trunc = g.pages('/v1.0/deviceManagement/managedDevices?$select=id,deviceName,operatingSystem,osVersion,complianceState,isEncrypted,lastSyncDateTime,managedDeviceOwnerType,managementAgent,userPrincipalName&$top=500')
     out = [{'id': d.get('id'), 'name': d.get('deviceName'), 'os': d.get('operatingSystem'), 'osv': d.get('osVersion'), 'state': d.get('complianceState'), 'enc': d.get('isEncrypted'), 'sync': d.get('lastSyncDateTime'),
-            'owner': d.get('managedDeviceOwnerType')} for d in items]
+            'owner': d.get('managedDeviceOwnerType'), 'upn': (d.get('userPrincipalName') or '').lower()} for d in items]
     return rec('devices', 'partial' if trunc else 'ok', {'items': out}, truncated=trunc)
 
 
@@ -177,8 +177,60 @@ def c_spo(g):
     return rec('spo', data=g.get('/v1.0/admin/sharepoint/settings'))
 
 
+def c_groups(g):
+    """Transitive members of groups that hold a privileged role, so access given through groups is not missed."""
+    ra = ((getattr(g, 'facts', {}).get('role_assign') or {}).get('data') or {}).get('items') or []
+    gr = {}
+    for x in ra:
+        if x['type'] == 'group' and x['privileged']:
+            gr.setdefault(x['id'], {'name': x['name'], 'roles': set()})['roles'].add(x['role'])
+    out, trunc = [], len(gr) > 50
+    for gid, info in list(gr.items())[:50]:
+        try:
+            mem, t2 = g.pages(f'/v1.0/groups/{gid}/transitiveMembers?$select=id,displayName,userPrincipalName,userType&$top=999', max_pages=10)
+        except GraphError as e:
+            out.append({'group': info['name'], 'group_id': gid, 'roles': sorted(info['roles']), 'error': e.message})
+            continue
+        out.append({'group': info['name'], 'group_id': gid, 'roles': sorted(info['roles']), 'truncated': t2,
+                    'members': [{'id': m.get('id'), 'upn': m.get('userPrincipalName'), 'type': (m.get('@odata.type') or '').rsplit('.', 1)[-1], 'user_type': m.get('userType')} for m in mem]})
+    return rec('groups', 'partial' if trunc or any(x.get('truncated') or x.get('error') for x in out) else 'ok', {'items': out, 'groups_total': len(gr)}, truncated=trunc)
+
+
+def c_alerts(g):
+    items, trunc = g.pages('/v1.0/security/alerts_v2?$top=100', max_pages=5)
+    out = [{'sev': a.get('severity'), 'status': a.get('status'), 'created': a.get('createdDateTime'), 'assigned': bool(a.get('assignedTo')), 'service': a.get('serviceSource'), 'title': (a.get('title') or '')[:80]} for a in items]
+    return rec('alerts', 'partial' if trunc else 'ok', {'items': out}, truncated=trunc, window='Most recent 500 alerts')
+
+
+def _doh(name, typ='TXT'):
+    import urllib.parse, urllib.request
+    req = urllib.request.Request('https://cloudflare-dns.com/dns-query?name=' + urllib.parse.quote(name) + '&type=' + typ, headers={'Accept': 'application/dns-json'})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        d = json.loads(r.read())
+    return [a.get('data', '').strip('"').replace('" "', '') for a in d.get('Answer') or []], d.get('Status')
+
+
+def c_dns(g):
+    """SPF / DMARC / MX of each verified domain from public DNS (DNS-over-HTTPS). No tenant access is used."""
+    doms = [d for d in (((getattr(g, 'facts', {}).get('org') or {}).get('data') or {}).get('domains') or []) if not d.endswith('.onmicrosoft.com')][:40]
+    if not doms:
+        return rec('dns', 'unavailable', error='No verified domains known (the organisation collector must succeed first).')
+    out = []
+    for d in doms:
+        try:
+            txt, _ = _doh(d)
+            dm, _ = _doh('_dmarc.' + d)
+            mx, _ = _doh(d, 'MX')
+        except Exception as e:
+            out.append({'domain': d, 'error': type(e).__name__ + ': ' + str(e)[:100]})
+            continue
+        out.append({'domain': d, 'spf': [t for t in txt if t.lower().startswith('v=spf1')], 'dmarc': [t for t in dm if t.lower().startswith('v=dmarc1')], 'mx': mx})
+    bad = [x for x in out if x.get('error')]
+    return rec('dns', 'error' if len(bad) == len(out) else ('partial' if bad else 'ok'), {'items': out}, error=bad[0]['error'] if len(bad) == len(out) else '')
+
+
 COLLECTORS = [('org', c_org), ('users', c_users), ('mfa', c_mfa), ('ca', c_ca), ('authz', c_authz), ('secdef', c_secdef), ('role_assign', c_role_assign), ('role_elig', c_role_elig), ('access_reviews', c_access_reviews),
-              ('apps', c_apps), ('grants', c_grants), ('devices', c_devices), ('compliance', c_compliance), ('skus', c_skus), ('securescore', c_securescore), ('audit', c_audit), ('spo', c_spo)]
+              ('apps', c_apps), ('grants', c_grants), ('devices', c_devices), ('compliance', c_compliance), ('skus', c_skus), ('securescore', c_securescore), ('audit', c_audit), ('spo', c_spo), ('groups', c_groups), ('alerts', c_alerts), ('dns', c_dns)]
 
 
 def run_one(key, fn, g):

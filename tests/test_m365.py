@@ -40,14 +40,16 @@ def fixture(deny=(), tid=TID, many=False):
         '/v1.0/policies/authorizationPolicy': {'defaultUserRolePermissions': {'allowedToCreateApps': True}, 'allowInvitesFrom': 'everyone'},
         '/v1.0/policies/identitySecurityDefaultsEnforcementPolicy': {'isEnabled': False},
         '/v1.0/roleManagement/directory/roleDefinitions': {'value': [{'id': 'd1', 'displayName': 'Global Administrator', 'templateId': '62e90394-69f5-4237-9190-012177145e10'}]},
-        '/v1.0/roleManagement/directory/roleAssignments': {'value': [{'principalId': f'u{i}', 'roleDefinitionId': 'd1', 'directoryScopeId': '/', 'principal': {'@odata.type': '#microsoft.graph.user', 'displayName': f'User {i}'}} for i in range(7)]},
+        '/v1.0/roleManagement/directory/roleAssignments': {'value': [{'principalId': f'u{i}', 'roleDefinitionId': 'd1', 'directoryScopeId': '/', 'principal': {'@odata.type': '#microsoft.graph.user', 'displayName': f'User {i}'}} for i in range(7)] + [{'principalId': 'grp1', 'roleDefinitionId': 'd1', 'directoryScopeId': '/', 'principal': {'@odata.type': '#microsoft.graph.group', 'displayName': 'Admins group'}}]},
+        '/v1.0/groups/grp1/transitiveMembers': {'value': [{'@odata.type': '#microsoft.graph.user', 'id': 'u15', 'userPrincipalName': 'u15@a.test', 'userType': 'Member'}, {'@odata.type': '#microsoft.graph.user', 'id': 'g1', 'userPrincipalName': 'g@x.test', 'userType': 'Guest'}]},
+        '/v1.0/security/alerts_v2': {'value': [{'severity': 'high', 'status': 'new', 'createdDateTime': OLD, 'title': 'Old open alert', 'serviceSource': 'microsoftDefenderForOffice365'}]},
         '/v1.0/roleManagement/directory/roleEligibilityScheduleInstances': {'value': []},
         '/v1.0/identityGovernance/accessReviews/definitions': {'value': []},
         '/v1.0/applications': {'value': [{'id': 'a1', 'appId': 'x', 'displayName': 'Old app', 'passwordCredentials': [{'endDateTime': '2020-01-01T00:00:00Z'}], 'keyCredentials': [], 'owners': [],
                                           'requiredResourceAccess': [{'resourceAppId': col.GRAPH_APP_ID, 'resourceAccess': [{'id': '19dbc75e-c2e2-444c-a770-ec69d8559fc7', 'type': 'Role'}]}]}]},
         '/v1.0/oauth2PermissionGrants': {'value': [{'clientId': 'c', 'resourceId': 'r', 'consentType': 'AllPrincipals', 'scope': 'Mail.ReadWrite User.Read'}]},
-        '/v1.0/deviceManagement/managedDevices': {'value': [{'id': 'd1', 'deviceName': 'L1', 'operatingSystem': 'Windows', 'complianceState': 'compliant', 'isEncrypted': True, 'lastSyncDateTime': NEW},
-                                                            {'id': 'd2', 'deviceName': 'L2', 'operatingSystem': 'Windows', 'complianceState': 'noncompliant', 'isEncrypted': False, 'lastSyncDateTime': OLD}]},
+        '/v1.0/deviceManagement/managedDevices': {'value': [{'id': 'd1', 'deviceName': 'L1', 'operatingSystem': 'Windows', 'userPrincipalName': 'u1@a.test', 'complianceState': 'compliant', 'isEncrypted': True, 'lastSyncDateTime': NEW},
+                                                            {'id': 'd2', 'deviceName': 'L2', 'operatingSystem': 'Windows', 'userPrincipalName': '', 'complianceState': 'noncompliant', 'isEncrypted': False, 'lastSyncDateTime': OLD}]},
         '/v1.0/deviceManagement/deviceCompliancePolicies': {'value': [{'displayName': 'Win', '@odata.type': '#microsoft.graph.windows10CompliancePolicy'}]},
         '/v1.0/subscribedSkus': {'value': [{'skuId': 's1', 'skuPartNumber': 'SPE_E3', 'prepaidUnits': {'enabled': 100}, 'consumedUnits': 60, 'capabilityStatus': 'Enabled', 'servicePlans': [{'servicePlanName': 'AAD_PREMIUM_P2'}]}]},
         '/v1.0/security/secureScores': {'value': [{'currentScore': 40, 'maxScore': 100, 'createdDateTime': NEW}]},
@@ -74,9 +76,23 @@ def fixture(deny=(), tid=TID, many=False):
     return opener
 
 
+def fake_doh(name, typ='TXT'):
+    if typ == 'MX':
+        return ['10 a-test.mail.protection.outlook.com'], 0
+    if name.startswith('_dmarc'):
+        return ['v=DMARC1; p=none'], 0
+    return ['v=spf1 include:spf.protection.outlook.com -all'], 0
+
+
+col._doh = fake_doh
+
+
 def run_facts(opener):
     g = gr.Graph(lambda: 'tok', opener=opener, sleep=lambda s: None)
-    return {k: col.run_one(k, fn, g) for k, fn in col.COLLECTORS}
+    g.facts = {}
+    for k, fn in col.COLLECTORS:
+        g.facts[k] = col.run_one(k, fn, g)
+    return g.facts
 
 
 class Graph(unittest.TestCase):
@@ -142,6 +158,39 @@ class Rules(unittest.TestCase):
         self.assertEqual(self.checks['CA-02']['result'], 'passed')
         self.assertEqual(self.checks['DEV-01']['denominator'], 2)
 
+    def test_group_privileged_access_found(self):
+        c = self.checks['PRV-06']
+        self.assertEqual(c['result'], 'gap')                              # a guest is in the privileged group
+        self.assertIn('1 guests', c['observed'])
+
+    def test_email_dns_flags_dmarc_none(self):
+        c = self.checks['EML-01']
+        self.assertEqual(c['result'], 'gap')
+        self.assertTrue(any('p=none' in x for x in c['items']))
+        self.assertIn('DKIM', c['observed'])
+
+    def test_alert_posture_old_open_alert(self):
+        self.assertEqual(self.checks['OBS-02']['result'], 'gap')
+
+    def test_empty_alerts_not_a_pass(self):
+        f = run_facts(fixture())
+        f['alerts']['data'] = {'items': []}
+        self.assertEqual({c['control_id']: c for c in rules.evaluate(f)}['OBS-02']['result'], 'not_assessed')
+
+    def test_licence_overlap(self):
+        f = run_facts(fixture())
+        f['skus']['data']['items'].append({'sku': 's2', 'part': 'E5', 'purchased': 5, 'suspended': 0, 'warning': 0, 'consumed': 1, 'status': 'Enabled', 'plans': ['P%d' % i for i in range(6)]})
+        f['skus']['data']['items'][0]['plans'] += ['P%d' % i for i in range(6)]
+        f['users']['data']['items'][2]['skus'] = ['s1', 's2']
+        c = {c['control_id']: c for c in rules.evaluate(f)}['LIC-03']
+        self.assertEqual(c['result'], 'gap')
+        self.assertEqual(c['items'][0]['user'], 'u2@a.test')
+
+    def test_dns_unavailable_not_pass(self):
+        f = run_facts(fixture())
+        f['dns'] = {'status': 'error', 'error': 'offline', 'data': {}}
+        self.assertEqual({c['control_id']: c for c in rules.evaluate(f)}['EML-01']['result'], 'not_assessed')
+
     def test_planned_never_pass(self):
         for c in cat.CONTROLS:
             if c['status'] == 'planned':
@@ -185,8 +234,11 @@ class Rules(unittest.TestCase):
 
     def test_subsidiaries(self):
         s = {x['subsidiary']: x for x in rules.by_subsidiary(self.facts)}
-        self.assertEqual(set(s), {'Sub A', 'Sub B', 'Sub C', '(unattributed)'})
+        self.assertEqual(set(s), {'Sub A', 'Sub B', 'Sub C', '(unattributed)', '(no primary user / unattributed)'})
+        self.assertEqual(s['Sub B']['devices'], 1)
+        self.assertEqual(s['(no primary user / unattributed)']['devices_noncompliant'], 1)
         self.assertEqual(sum(x['users'] for x in s.values()), 21)
+        self.assertEqual(sum(x['devices'] for x in s.values()), 2)
 
     def test_deterministic(self):
         a = rules.evaluate(self.facts, ref=dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc))
@@ -454,3 +506,27 @@ class Http(unittest.TestCase):
         code, b = self.req('/m365-assessment')
         self.assertEqual(code, 200)
         self.assertIn(b'Security, Governance and Audit', b)
+
+
+class Setup(unittest.TestCase):
+    def test_setup_lists_missing_and_steps(self):
+        for k in ('CCC_M365_CLIENT_ID', 'CCC_M365_CLIENT_SECRET', 'CCC_PUBLIC_URL', 'CCC_M365_KEY'):
+            os.environ.pop(k, None)
+        s = svc.setup_status()
+        self.assertFalse(s['option_b'])
+        self.assertFalse(s['option_c'])
+        for k in ('CCC_M365_KEY', 'CCC_M365_CLIENT_ID', 'CCC_M365_CLIENT_SECRET', 'CCC_PUBLIC_URL'):
+            self.assertTrue(any(k in n for n in s['needs']), k)
+        self.assertTrue(any('/m365/callback' in x['detail'] for x in s['steps']))
+        self.assertIn('SecurityAlert.Read.All', s['scopes'])
+        self.assertFalse([x for x in s['scopes'] if 'Write' in x])
+
+    def test_setup_complete(self):
+        os.environ.update({'CCC_M365_CLIENT_ID': 'i', 'CCC_M365_CLIENT_SECRET': 's', 'CCC_PUBLIC_URL': 'https://x.example/', 'CCC_M365_KEY': Fernet.generate_key().decode()})
+        try:
+            s = svc.setup_status()
+            self.assertTrue(s['option_b'] and s['option_c'] and not s['needs'])
+            self.assertEqual(s['redirect_uri'], 'https://x.example/m365/callback')
+        finally:
+            for k in ('CCC_M365_CLIENT_ID', 'CCC_M365_CLIENT_SECRET', 'CCC_PUBLIC_URL', 'CCC_M365_KEY'):
+                os.environ.pop(k, None)

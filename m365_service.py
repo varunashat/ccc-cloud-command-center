@@ -27,12 +27,25 @@ def config():
     return {'client_id': os.environ.get('CCC_M365_CLIENT_ID', ''), 'secret': os.environ.get('CCC_M365_CLIENT_SECRET', ''), 'public_url': os.environ.get('CCC_PUBLIC_URL', '').rstrip('/')}
 
 
+def setup_steps():
+    c = config()
+    uri = (c['public_url'] or '<CCC_PUBLIC_URL>') + '/m365/callback'
+    return [
+        {'for': 'B and C', 'title': 'Create the encryption key', 'detail': 'Run: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())". Store the result as the secret CCC_M365_KEY. Keep a copy somewhere safe: without it stored customer credentials cannot be read.'},
+        {'for': 'B', 'title': 'Register the CCC application (once)', 'detail': 'Entra admin centre > App registrations > New registration. Supported account types: accounts in any organizational directory (multitenant). Redirect URI (Web): ' + uri},
+        {'for': 'B', 'title': 'Add read-only delegated permissions', 'detail': 'API permissions > Microsoft Graph > Delegated: ' + ', '.join(DELEGATED_SCOPES) + '. No write permission is needed or requested.'},
+        {'for': 'B', 'title': 'Create a client secret', 'detail': 'Certificates & secrets > New client secret. Store the value as CCC_M365_CLIENT_SECRET and the Application (client) ID as CCC_M365_CLIENT_ID.'},
+        {'for': 'B', 'title': 'Set the public address', 'detail': 'Set CCC_PUBLIC_URL to https://cloud-command-center.icyhill-ea3b0d83.uaenorth.azurecontainerapps.io (no trailing slash), then restart the app.'},
+        {'for': 'C', 'title': 'Ask the customer to register their own application', 'detail': 'In the customer tenant: a new app registration with Microsoft Graph Application permissions (read-only): ' + ', '.join(DELEGATED_SCOPES) + ', then grant admin consent, create a secret with the shortest practical expiry, and share the tenant id, application id, secret and expiry date.'},
+        {'for': 'Setting values', 'title': 'Container App settings', 'detail': 'az containerapp secret set -n <app> -g <rg> --secrets m365-key=<key> m365-secret=<value>; then az containerapp update -n <app> -g <rg> --set-env-vars CCC_M365_KEY=secretref:m365-key CCC_M365_CLIENT_SECRET=secretref:m365-secret CCC_M365_CLIENT_ID=<id> CCC_PUBLIC_URL=<url>'}]
+
+
 def setup_status():
     c = config()
     return {'sealing': st.sealing_ready(), 'option_b': bool(c['client_id'] and c['secret'] and c['public_url'] and st.sealing_ready()), 'client_id_set': bool(c['client_id']), 'secret_set': bool(c['secret']),
             'public_url': c['public_url'], 'redirect_uri': (c['public_url'] + '/m365/callback') if c['public_url'] else '', 'option_c': st.sealing_ready(),
             'needs': [n for n, ok in (('CCC_M365_KEY (Fernet key)', st.sealing_ready()), ('CCC_M365_CLIENT_ID', bool(c['client_id'])), ('CCC_M365_CLIENT_SECRET', bool(c['secret'])), ('CCC_PUBLIC_URL', bool(c['public_url']))) if not ok],
-            'scopes': DELEGATED_SCOPES}
+            'scopes': DELEGATED_SCOPES, 'steps': setup_steps()}
 
 
 # ---- tokens ----------------------------------------------------------------
@@ -250,6 +263,7 @@ def _work(cid, rid, get, actor, ev):
     try:
         g = Graph(get, cancelled=ev.is_set)
         facts = run['facts']
+        g.facts = facts
         for i, (k, fn) in enumerate(col.COLLECTORS):
             if (facts.get(k) or {}).get('status') in ('ok', 'partial'):
                 continue                                  # resumable: keep what was already collected
