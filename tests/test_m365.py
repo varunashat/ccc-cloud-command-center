@@ -530,3 +530,15 @@ class Setup(unittest.TestCase):
         finally:
             for k in ('CCC_M365_CLIENT_ID', 'CCC_M365_CLIENT_SECRET', 'CCC_PUBLIC_URL', 'CCC_M365_KEY'):
                 os.environ.pop(k, None)
+
+
+class Directories(unittest.TestCase):
+    def test_add_directories_dedupes_and_validates(self):
+        t1, t2 = 'aaaaaaaa-1111-2222-3333-444444444444', 'bbbbbbbb-1111-2222-3333-444444444444'
+        r = svc.add_directories('x', [{'id': t1, 'name': 'Client One'}, {'id': t2, 'name': 'Client Two'}, {'id': 'not-a-guid', 'name': 'bad'}])
+        self.assertEqual(len(r), 2)
+        self.assertTrue(all(x['new'] for x in r))
+        r2 = svc.add_directories('x', [{'id': t1.upper(), 'name': 'Client One'}])
+        self.assertFalse(r2[0]['new'])
+        c = st.get(r[0]['id'])
+        self.assertEqual((c['option'], c['tenant_id'], c['status']), ('A', t1, 'assessor_signin'))

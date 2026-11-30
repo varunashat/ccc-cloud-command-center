@@ -137,6 +137,25 @@ def set_option(cid, actor, option, tenant_id=''):
     return st.public(c)
 
 
+def add_directories(actor, items):
+    """Option A: create a customer (option A, tenant bound) for each directory the assessor can access. Existing tenants are not duplicated."""
+    import re
+    have = {(c.get('tenant_id') or '').lower(): c for c in st.customers()}
+    out = []
+    for it in items[:200]:
+        tid = str(it.get('id', '')).strip().lower()
+        if not re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', tid):
+            continue
+        if tid in have:
+            out.append({'id': have[tid]['id'], 'name': have[tid]['name'], 'new': False})
+            continue
+        c = st.create(str(it.get('name') or tid)[:80], actor, tenant_id=tid)
+        set_option(c['id'], actor, 'A')
+        st.audit(c['id'], actor, 'directory_added', tenant=tid)
+        out.append({'id': c['id'], 'name': c['name'], 'new': True})
+    return out
+
+
 def connect_app(cid, actor, tenant_id, client_id, secret, expires):
     """Option C: customer-approved application. Secret is sealed at once and never returned."""
     if not (tenant_id and client_id and secret and expires):

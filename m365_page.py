@@ -25,7 +25,7 @@ details{border-bottom:1px solid var(--line);padding:6px 0}summary{cursor:pointer
 <div class="hero"><h1>Microsoft 365 Security, Governance and Audit Review</h1><p>Evidence-based, read-only. Collects configuration through Microsoft Graph, applies fixed versioned rules, and reports what is a gap, what passed and what could not be assessed. It does not prove full visibility and is not a penetration test.</p></div>
 <div class="card"><h2>1 · Customer and connection</h2><div id="setup" class="note"></div><div class="g"><div><label>Customer</label><select id="csel"></select></div><div><label>New customer name</label><input id="cname" placeholder="Group name"><button class="btn s" id="cadd">Add customer</button></div></div>
 <div id="cust" class="note"></div>
-<div class="g"><div class="card" style="margin:8px 0"><h2>Option A · Assessor sign-in</h2><div class="note">Uses your own CCC Microsoft sign-in, already authorised by the customer for this review. Needs a role in the customer tenant (Global Reader plus Reports Reader, or equivalent). Azure Reader gives no Microsoft 365 access.</div><label>Customer tenant id or domain</label><input id="atid"><button class="btn" id="aset">Use option A</button><button class="btn s" id="aready">Check my access</button><div id="aout" class="note"></div></div>
+<div class="g"><div class="card" style="margin:8px 0"><h2>Option A · Assessor sign-in</h2><div class="note">Uses your own CCC Microsoft sign-in, already authorised by the customer for this review. Needs a role in the customer tenant (Global Reader plus Reports Reader, or equivalent). Azure Reader gives no Microsoft 365 access.</div><label>Directories you can access (same list as Client Inventory)</label><select id="adir"><option value="">Loading...</option></select><button class="btn" id="aadd">Add selected</button><button class="btn s" id="aall">Add all</button><div class="note" style="margin-top:8px">Or enter a tenant id or domain by hand:</div><input id="atid"><button class="btn s" id="aset">Use option A for this customer</button><button class="btn s" id="aready">Check my access</button><div id="aout" class="note"></div></div>
 <div class="card" style="margin:8px 0"><h2>Option B · Customer signs in</h2><div class="note">A secure, expiring, single-use link. The customer reviews what is collected, signs in on Microsoft's page and approves. We never see their password.</div><label>Expected tenant id or domain (optional, enforced)</label><input id="btid"><label>Valid for (hours)</label><input id="bhrs" value="72"><button class="btn" id="binv">Create invitation</button><div id="bout" class="note"></div></div>
 <div class="card" style="margin:8px 0"><h2>Option C · Customer-approved application</h2><div class="note">The customer registers an application with read-only application permissions and shares its id and a secret. The secret is stored encrypted, with an expiry date, and can be revoked here.</div><label>Tenant id</label><input id="ctid"><label>Application (client) id</label><input id="capp"><label>Client secret</label><input id="csec" type="password" autocomplete="off"><label>Secret expires (YYYY-MM-DD)</label><input id="cexp"><button class="btn" id="cset">Connect application</button><div id="cout" class="note"></div></div></div>
 <button class="btn s" id="revoke">Revoke stored access</button><button class="btn s" id="delev">Delete collected evidence</button><span class="note"> Revoking access and deleting evidence are separate. Signing out is not revocation.</span></div>
@@ -76,7 +76,10 @@ act('cset',async()=>{await api('/ai/m365/connectapp',{cid:cid(),tenant_id:$('cti
 act('run',async()=>{await api('/ai/m365/run',{cid:cid()});await pick()});act('cancel',async()=>{await api('/ai/m365/cancel',{cid:cid(),id:$('rsel').value});await pick()});act('resume',async()=>{await api('/ai/m365/run',{cid:cid(),resume:$('rsel').value});await pick()});
 act('revoke',async()=>{if(confirm('Remove the stored credentials for this customer? Collected evidence is kept.')){await api('/ai/m365/revoke',{cid:cid()});await pick()}});
 act('delev',async()=>{if(confirm('Permanently delete all collected evidence for this customer? This cannot be undone. Access is not affected.')){await api('/ai/m365/deleteevidence',{cid:cid()});await pick()}});
-load().catch(e=>{$('setup').textContent=e.message});
+var DIRS=[];async function loadDirs(){try{const d=await api('/ai/waf/tenants');DIRS=d.tenants||[];$('adir').innerHTML=DIRS.length?DIRS.map(t=>'<option value="'+t.id+'">'+esc(t.name)+'</option>').join(''):'<option value="">None found</option>'}catch(e){$('adir').innerHTML='<option value="">'+esc(e.message)+'</option>';if(/sign.?in|expired|token/i.test(e.message)){const h=document.createElement('div');$('adir').parentNode.insertBefore(h,$('adir'));ccReauth(h,e.message)}}}
+act('aadd',async()=>{const t=DIRS.filter(x=>x.id===$('adir').value);if(!t.length)throw new Error('Choose a directory first.');const r=await api('/ai/m365/directories',{tenants:t});await load();$('csel').value=r.added[0].id;await pick()});
+act('aall',async()=>{if(!DIRS.length)throw new Error('No directories loaded.');const r=await api('/ai/m365/directories',{tenants:DIRS});await load();$('aout').textContent=r.added.filter(x=>x.new).length+' added, '+r.added.filter(x=>!x.new).length+' already present.'});
+loadDirs();load().catch(e=>{$('setup').textContent=e.message});
 </script></body></html>"""
 
 CONNECT = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect Microsoft 365</title>
@@ -102,7 +105,7 @@ def install(handler_cls):
     real_get, real_post = handler_cls.do_GET, handler_cls.do_POST
     PUB = ('/m365-connect', '/m365/start', '/m365/callback')
     G = ('/m365-assessment', '/ai/m365/state', '/ai/m365/customer', '/ai/m365/run', '/ai/m365/matrix', '/ai/m365/xlsx', '/ai/m365/pdf', '/ai/m365/audit', '/ai/m365/drift', '/ai/m365/plan', '/ai/m365/ready')
-    P = ('/ai/m365/customer', '/ai/m365/option', '/ai/m365/invite', '/ai/m365/connectapp', '/ai/m365/run', '/ai/m365/cancel', '/ai/m365/revoke', '/ai/m365/deleteevidence', '/ai/m365/owner', '/ai/m365/test', '/ai/m365/chat')
+    P = ('/ai/m365/customer', '/ai/m365/directories', '/ai/m365/option', '/ai/m365/invite', '/ai/m365/connectapp', '/ai/m365/run', '/ai/m365/cancel', '/ai/m365/revoke', '/ai/m365/deleteevidence', '/ai/m365/owner', '/ai/m365/test', '/ai/m365/chat')
 
     def page(self, code, body):
         self.send_raw(code, body, 'text/html; charset=utf-8', 'no-store')
@@ -182,6 +185,8 @@ def install(handler_cls):
             g = lambda k: str(p.get(k) or '')
             if path == '/ai/m365/customer':
                 return self.send(200, st.public(st.create(g('name'), user)))
+            if path == '/ai/m365/directories':
+                return self.send(200, {'added': svc.add_directories(user, p.get('tenants') or [])})
             cid = g('cid')
             st.get(cid)
             if path == '/ai/m365/option':
