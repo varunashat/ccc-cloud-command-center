@@ -430,33 +430,9 @@ def export_xlsx(cid, rid):
 
 
 def export_pdf(cid, rid):
-    from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4
-    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
-    cust, run = st.get(cid), st.get_run(cid, rid)
-    ss = getSampleStyleSheet()
-    h = ParagraphStyle('h', parent=ss['Heading2'], textColor=colors.HexColor('#0a408b'))
-    small = ParagraphStyle('s', parent=ss['BodyText'], fontSize=8, leading=10)
-    b = io.BytesIO()
-    d = SimpleDocTemplate(b, pagesize=A4, leftMargin=36, rightMargin=36, topMargin=36, bottomMargin=36)
-    cov = run['summary']['total']
-    E = [Paragraph('Microsoft 365 Security, Governance and Audit Review', ss['Title']), Paragraph(f"{cust['name']} | tenant {run.get('tenant_name') or run.get('tenant_id')} | run {run['id']} | {run.get('finished', '')[:10]}", ss['BodyText']), Spacer(1, 8),
-         Paragraph('Coverage and what it means', h), Paragraph(cov['note'] + ' Passed: %d. Gaps: %d. This is configuration evidence from read-only Microsoft Graph collection; it is not a penetration test and does not prove that every file or user is covered.' % (cov['passed'], cov['gap']), ss['BodyText'])]
-    if run.get('secure_score'):
-        E.append(Paragraph(f"Microsoft Secure Score (reported by Microsoft, not part of this review's coverage): {run['secure_score']['current']} of {run['secure_score']['max']}.", ss['BodyText']))
-    rows = [['Domain', 'Controls', 'Passed', 'Gaps', 'Not assessed', 'N/A']] + [[v['name'], v['total'], v['passed'], v['gap'], v['not_assessed'], v['not_applicable']] for v in run['summary']['domains'].values()]
-    t = Table(rows, repeatRows=1)
-    t.setStyle(TableStyle([('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#0a408b')), ('TEXTCOLOR', (0, 0), (-1, 0), colors.white), ('GRID', (0, 0), (-1, -1), .3, colors.grey), ('FONTSIZE', (0, 0), (-1, -1), 8)]))
-    E += [Spacer(1, 6), t, Paragraph('Priority gaps', h)]
-    for c in [c for c in run['checks'] if c['result'] == 'gap'][:25]:
-        E.append(Paragraph(f"<b>{c['control_id']} {c['title']}</b> ({c['severity']}): {c['observed']} <i>Recommendation:</i> {c['recommendation']}", small))
-        E.append(Spacer(1, 3))
-    E.append(Paragraph('Not assessed', h))
-    na = [c for c in run['checks'] if c['result'] == 'not_assessed']
-    E.append(Paragraph('These controls could not be evaluated (missing permission or licence, no collector in this release, or no test recorded). They are not passes: ' + '; '.join(f"{c['control_id']}" for c in na) + '.', small))
-    d.build(E)
-    return b.getvalue()
+    """Detailed Noventiq-format report (m365_report), built from the stored run."""
+    import m365_report
+    return m365_report.build_pdf(st.get(cid), st.get_run(cid, rid), st.sidecar(cid, 'tests', {}), st.sidecar(cid, 'remediation', {}))
 
 
 # ---- grounded chat ---------------------------------------------------------
