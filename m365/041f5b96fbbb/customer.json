@@ -1,0 +1,1 @@
+{"id": "041f5b96fbbb", "name": "Cust B", "created": "2026-11-30T18:19:21+00:00", "created_by": "x", "option": "", "tenant_id": "", "status": "not_connected", "scope": {"workloads": ["entra", "intune", "sharepoint", "licensing"], "subsidiaries": "all"}, "consent": {}, "sealed": "", "evidence_deleted": null}

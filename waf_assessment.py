@@ -605,7 +605,7 @@ def install(handler_cls):
     if getattr(handler_cls, '_waf_installed', False):
         return
     real_get, real_post = handler_cls.do_GET, handler_cls.do_POST
-    G = ('/waf-assessment', '/ai/waf/tenants', '/ai/waf/subs', '/ai/waf/state', '/ai/waf/result', '/ai/waf/history', '/ai/waf/pdf', '/ai/waf/xlsx', '/ai/waf/topology', '/ai/waf/boq', '/ai/waf/pptx', '/ai/waf/proposal')
+    G = ('/ai/waf/diag', '/waf-assessment', '/ai/waf/tenants', '/ai/waf/subs', '/ai/waf/state', '/ai/waf/result', '/ai/waf/history', '/ai/waf/pdf', '/ai/waf/xlsx', '/ai/waf/topology', '/ai/waf/boq', '/ai/waf/pptx', '/ai/waf/proposal')
 
     def do_GET(self):
         path, _, qs = self.path.partition('?')
@@ -637,6 +637,22 @@ def install(handler_cls):
                 except Exception:
                     NAV = ''
                 return self.send_raw(200, PAGE.replace('__CGNAV__', NAV).encode('utf-8'), 'text/html; charset=utf-8', 'no-store')
+            if path == '/ai/waf/diag':
+                import os, sys
+                srv = sys.modules.get('__main__') if hasattr(sys.modules.get('__main__'), 'msal_app') else sys.modules.get('server_app')
+                d = {'user': user, 'replica': os.environ.get('CONTAINER_APP_REPLICA_NAME', ''), 'revision': os.environ.get('CONTAINER_APP_REVISION', '')}
+                try:
+                    p = srv.cache_path(user)
+                    d['cache_file'] = p.is_file()
+                    ap, _c = srv.msal_app(user)
+                    d['accounts'] = [x.get('username') for x in ap.get_accounts()]
+                except Exception as e:
+                    d['cache_error'] = type(e).__name__ + ': ' + str(e)[:150]
+                try:
+                    d['directories'] = len(list_tenants(boq_compliance._call(user, None)))
+                except Exception as e:
+                    d['directories_error'] = str(e)[:300]
+                return self.send(200, d)
             if path == '/ai/waf/tenants':
                 return self.send(200, {'tenants': list_tenants(boq_compliance._call(user, None))})
             if path == '/ai/waf/subs':
