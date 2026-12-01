@@ -72,7 +72,7 @@ def narrative(res, chat=None):
         return base
 
 
-def run(rid, user, tenant, subs, customer, modules=None):
+def run(rid, user, tenant, subs, customer, modules=None, target=''):
     import boq_compliance
     st = STATE[rid]
 
@@ -94,6 +94,14 @@ def run(rid, user, tenant, subs, customer, modules=None):
                 ev['warnings'].append(f'Entra ID ({k}): {why}')
         progress('Analysing against the five pillars…')
         res = eng.analyze(ev, modules)
+        if 'migrate' in (modules or []):
+            progress('Classifying resources for the subscription migration plan…')
+            try:
+                import waf_migrate
+                res['migration'] = waf_migrate.build(ev, subs, target)
+            except Exception:
+                logging.warning('waf migration plan failed: %s', traceback.format_exc()[-500:])
+                res['migration'] = {'error': 'The migration plan could not be built from this run.'}
         try:
             import ai_assist
             progress('Writing the executive summary…')
@@ -117,7 +125,7 @@ def run(rid, user, tenant, subs, customer, modules=None):
         STATE[rid] = {'status': 'failed', 'error': str(e)[:300]}
 
 
-def start(user, tenant, subs, customer, modules=None):
+def start(user, tenant, subs, customer, modules=None, target=''):
     from discovery.azure_discovery import check_subscriptions, check_tenant
     tenant, subs = check_tenant(tenant), check_subscriptions(subs)
     if any(s.get('status') == 'running' and s.get('user') == user for s in STATE.values()):
@@ -125,7 +133,7 @@ def start(user, tenant, subs, customer, modules=None):
     modules = [m for m in (modules or list(eng.MODULES)) if m in eng.MODULES] or list(eng.MODULES)
     rid = uuid.uuid4().hex[:10]
     STATE[rid] = {'status': 'running', 'msg': 'Starting…', 'user': user}
-    threading.Thread(target=run, args=(rid, user, tenant, subs, str(customer or '')[:120], modules), daemon=True).start()
+    threading.Thread(target=run, args=(rid, user, tenant, subs, str(customer or '')[:120], modules, str(target or '')[:120]), daemon=True).start()
     return rid
 
 
@@ -605,7 +613,7 @@ def install(handler_cls):
     if getattr(handler_cls, '_waf_installed', False):
         return
     real_get, real_post = handler_cls.do_GET, handler_cls.do_POST
-    G = ('/ai/waf/diag', '/waf-assessment', '/ai/waf/tenants', '/ai/waf/subs', '/ai/waf/state', '/ai/waf/result', '/ai/waf/history', '/ai/waf/pdf', '/ai/waf/xlsx', '/ai/waf/topology', '/ai/waf/boq', '/ai/waf/pptx', '/ai/waf/proposal')
+    G = ('/ai/waf/diag', '/waf-assessment', '/ai/waf/tenants', '/ai/waf/subs', '/ai/waf/state', '/ai/waf/result', '/ai/waf/history', '/ai/waf/pdf', '/ai/waf/xlsx', '/ai/waf/topology', '/ai/waf/boq', '/ai/waf/pptx', '/ai/waf/proposal', '/ai/waf/migration')
 
     def do_GET(self):
         path, _, qs = self.path.partition('?')
@@ -690,7 +698,16 @@ def install(handler_cls):
                     return self.send(404, {'error': 'No network topology in this assessment.'})
                 svg = waf_topology.svg(waf_topology.target_shapes() if a('target') else waf_topology.shapes(tp))
                 return self.send_raw(200, svg.encode(), 'image/svg+xml', 'no-store')
-            if path == '/ai/waf/pdf':
+            if path == '/ai/waf/migration':
+                import waf_migrate
+                mg = (rec.get('result') or {}).get('migration')
+                if not mg or mg.get('error'):
+                    return self.send(404, {'error': 'This assessment did not include the Subscription Migration Planner module.'})
+                if a('fmt') == 'xlsx':
+                    data, ctype, name = waf_migrate.build_xlsx(mg, rec.get('customer') or ''), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', f'Subscription_migration_plan_{rid}.xlsx'
+                else:
+                    data, ctype, name = waf_migrate.build_pdf(mg, rec.get('customer') or ''), 'application/pdf', f'Subscription_migration_plan_{rid}.pdf'
+            elif path == '/ai/waf/pdf':
                 data, ctype, name = build_pdf(rec), 'application/pdf', f'WAF_assessment_{rid}.pdf'
             elif path == '/ai/waf/pptx':
                 import waf_deck
@@ -741,7 +758,7 @@ def install(handler_cls):
                 checks += waf_entra.verify(user, t)
                 bad = [c for c in checks if not c['ok']]
                 return self.send(200, {'checks': checks, 'user': user, 'request_text': waf_entra.access_request(user, t, bad) if bad else ''})
-            return self.send(200, {'task': start(user, str(p.get('tenant', '')), subs, p.get('customer'), p.get('modules'))})
+            return self.send(200, {'task': start(user, str(p.get('tenant', '')), subs, p.get('customer'), p.get('modules'), p.get('target'))})
         except Exception as e:
             return self.send(400, {'error': str(e)[:300]})
 
