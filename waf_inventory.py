@@ -211,3 +211,58 @@ def build(inv, ev):
     cur = ev.get('currency', 'USD')
     items, notes = boq_items(inv, cost, currency_ok=bool(cost))
     return {'summary': summary(rs), 'rows': rs, 'boq_items': items, 'boq_notes': notes, 'currency': cur}
+
+
+def build_xlsx(iv, customer='', rid=''):
+    """Stand-alone 'current Azure resources with SKUs' workbook, laid out so it can be fed to the Azure BOQ calculator."""
+    import io
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+    wb = Workbook()
+    ws = wb.active
+    ws.title = 'Summary'
+    S = iv.get('summary') or {}
+    for a in (['Customer', customer], ['Source', 'Azure Resource Graph inventory read by the Well-Architected assessment ' + rid], ['Resources', S.get('total', len(iv.get('rows', [])))], ['With a SKU / size', S.get('with_sku', '')],
+              ['Subscriptions', S.get('subscriptions', '')], ['Regions', ', '.join(S.get('regions', []))], ['Billing currency', iv.get('currency', '')], [],
+              ['How to use', 'Sheet "Resources" lists every resource with its SKU. Sheet "BOQ inputs" holds the lines the Azure BOQ estimator can price (same columns the estimator reads).'],
+              ['Azure BOQ', ('/ai/waf/boq?id=' + rid + '&f=boq.html') if rid else ''], ['Note', 'Read-only snapshot at assessment time. Resources without a SKU (for example resource groups, extensions) are listed with an empty SKU.']):
+        ws.append(a)
+    ws.column_dimensions['A'].width = 20
+    ws.column_dimensions['B'].width = 110
+    priced = {(str(x.get('name') or '')).lower() for x in iv.get('boq_items', [])}
+    hf, fl = Font(bold=True, color='FFFFFF'), PatternFill('solid', fgColor='0B408B')
+
+    def sheet(title, head, data, widths):
+        s = wb.create_sheet(title)
+        s.append(head)
+        for c in s[1]:
+            c.font, c.fill = hf, fl
+        for d in data:
+            s.append(d)
+        s.freeze_panes = 'A2'
+        s.auto_filter.ref = s.dimensions
+        for i, w in enumerate(widths):
+            s.column_dimensions[chr(65 + i)].width = w
+    sheet('Resources', ['Subscription', 'Resource group', 'Name', 'Resource type', 'Service', 'Kind', 'Region', 'Zones', 'SKU / size', 'Tier', 'Capacity', 'Family', 'Detail', 'In BOQ inputs', 'Cost last 30 days', 'Resource ID'],
+          [[x['subscription'], x['rg'], x['name'], x['type'], x['kind_label'], x['kind'], x['location'], x['zones'], x['sku'], x['tier'], x['capacity'], x['family'], x['detail'], 'Yes' if x['name'].lower() in priced else '', x['cost_30d'], x['id']] for x in iv.get('rows', [])],
+          (38, 26, 34, 44, 24, 14, 14, 8, 24, 14, 10, 10, 40, 12, 14, 60))
+    sheet('SKU summary', ['Service', 'SKU / size', 'Tier', 'Count', 'Cost last 30 days'], [[x['type'], x['sku'], x['tier'], x['count'], x['cost_30d']] for x in S.get('by_sku', [])], (34, 30, 16, 10, 16))
+    sheet('BOQ inputs', ['Type', 'Name', 'Region', 'Quantity', 'SKU', 'OS', 'AHUB', 'Tier', 'vCores', 'Disk GB', 'Monthly (billed)', 'Notes'],
+          [[x.get('type'), x.get('name'), x.get('region'), x.get('quantity'), x.get('sku') or x.get('size_gb') or '', x.get('os', ''), x.get('ahub', ''), x.get('tier', ''), x.get('vcores', ''), x.get('size_gb', ''), x.get('monthly', ''), x.get('notes', '')]
+           for x in iv.get('boq_items', [])], (24, 34, 14, 10, 24, 10, 8, 12, 8, 10, 14, 50))
+    if iv.get('boq_notes'):
+        sheet('Not priced', ['Note'], [[n] for n in iv['boq_notes']], (120,))
+    bio = io.BytesIO()
+    wb.save(bio)
+    return bio.getvalue()
+
+
+def build_csv(iv):
+    import csv
+    import io
+    o = io.StringIO()
+    w = csv.writer(o)
+    w.writerow(['Subscription', 'Resource group', 'Name', 'Resource type', 'Service', 'Region', 'SKU / size', 'Tier', 'Capacity', 'Detail', 'Cost last 30 days', 'Resource ID'])
+    for x in iv.get('rows', []):
+        w.writerow([x['subscription'], x['rg'], x['name'], x['type'], x['kind_label'], x['location'], x['sku'], x['tier'], x['capacity'], x['detail'], x['cost_30d'], x['id']])
+    return o.getvalue().encode('utf-8-sig')

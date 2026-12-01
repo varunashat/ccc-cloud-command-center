@@ -617,7 +617,7 @@ def install(handler_cls):
     if getattr(handler_cls, '_waf_installed', False):
         return
     real_get, real_post = handler_cls.do_GET, handler_cls.do_POST
-    G = ('/ai/waf/diag', '/waf-assessment', '/ai/waf/tenants', '/ai/waf/subs', '/ai/waf/state', '/ai/waf/result', '/ai/waf/history', '/ai/waf/pdf', '/ai/waf/xlsx', '/ai/waf/topology', '/ai/waf/boq', '/ai/waf/pptx', '/ai/waf/proposal', '/ai/waf/migration')
+    G = ('/ai/waf/diag', '/waf-assessment', '/ai/waf/tenants', '/ai/waf/subs', '/ai/waf/state', '/ai/waf/result', '/ai/waf/history', '/ai/waf/pdf', '/ai/waf/xlsx', '/ai/waf/topology', '/ai/waf/boq', '/ai/waf/pptx', '/ai/waf/proposal', '/ai/waf/migration', '/ai/waf/resources')
 
     def do_GET(self):
         path, _, qs = self.path.partition('?')
@@ -702,7 +702,16 @@ def install(handler_cls):
                     return self.send(404, {'error': 'No network topology in this assessment.'})
                 svg = waf_topology.svg(waf_topology.target_shapes() if a('target') else waf_topology.shapes(tp))
                 return self.send_raw(200, svg.encode(), 'image/svg+xml', 'no-store')
-            if path == '/ai/waf/migration':
+            if path == '/ai/waf/resources':
+                import waf_inventory
+                iv = (rec.get('result') or {}).get('inventory')
+                if not iv or not iv.get('rows'):
+                    return self.send(404, {'error': 'This assessment has no resource inventory.'})
+                if a('fmt') == 'csv':
+                    data, ctype, name = waf_inventory.build_csv(iv), 'text/csv; charset=utf-8', f'Azure_resources_with_SKUs_{rid}.csv'
+                else:
+                    data, ctype, name = waf_inventory.build_xlsx(iv, rec.get('customer') or '', rid), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', f'Azure_resources_with_SKUs_{rid}.xlsx'
+            elif path == '/ai/waf/migration':
                 import waf_migrate
                 mg = (rec.get('result') or {}).get('migration')
                 if not mg or mg.get('error'):

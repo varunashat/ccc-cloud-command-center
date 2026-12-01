@@ -125,3 +125,17 @@ class Extended(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ResourceListTests(unittest.TestCase):
+    def test_resource_list_workbook_and_csv(self):
+        import io
+        import waf_inventory
+        from openpyxl import load_workbook
+        inv = [{'id': '/subscriptions/s1/vm1', 'name': 'vm1', 'type': 'Microsoft.Compute/virtualMachines', 'location': 'uaenorth', 'subscriptionId': 's1', 'resourceGroup': 'rg',
+                'properties': {'hardwareProfile': {'vmSize': 'Standard_D2s_v5'}}}]
+        iv = waf_inventory.build(inv, {'cost': {}})
+        wb = load_workbook(io.BytesIO(waf_inventory.build_xlsx(iv, 'Acme', 'r1')))
+        self.assertEqual(wb.sheetnames[:2], ['Summary', 'Resources'])
+        self.assertEqual(wb['Resources']['I2'].value, 'Standard_D2s_v5')
+        self.assertIn(b'Standard_D2s_v5', waf_inventory.build_csv(iv))
