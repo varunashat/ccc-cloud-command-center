@@ -45,7 +45,9 @@ class Ctx:
         self.gaps = sorted([x for x in self.checks if x['result'] == 'gap'], key=lambda x: ({'High': 0, 'Medium': 1, 'Low': 2}.get(x['severity'], 3), x['control_id']))
         self.chapters = [('summary', 'Executive Summary', 'What we found and what to do first'), ('method', 'Scope, Method & How to Read This Report', 'What was collected, how results are decided, what a pass means'),
                          ('cover', 'Coverage by Domain', 'How much was assessed, with the denominator'), ('frame', 'Framework Alignment', 'How the controls relate to CIS, CISA SCuBA, Essential Eight, NIS2 and Cyber Essentials'), ('identity', 'Identity & Authentication', 'MFA, guests, inactive accounts and tenant settings'),
-                         ('ca', 'Conditional Access', 'The policies that decide who can sign in and from what'), ('priv', 'Privileged Access', 'Who holds administrator roles, directly or through groups'),
+                         ('ca', 'Conditional Access', 'The policies that decide who can sign in and from what'),
+                         ('idm', 'MFA & Conditional Access Baseline', 'Every expected protection with its state: in place, action or risk'), ('sign', 'Sign-in Intelligence', 'Locations, risky sign-ins, failures, registered devices'),
+                         ('wl', 'Workload Security: Exchange, SharePoint, OneDrive, Teams, Purview', 'Measured usage and posture, and settings that need a separate read-only source'), ('priv', 'Privileged Access', 'Who holds administrator roles, directly or through groups'),
                          ('apps', 'Applications & Workload Identities', 'App secrets, ownership, permissions and tenant-wide consent'), ('dev', 'Devices', 'Compliance, encryption and stale devices'),
                          ('data', 'Data, Email & Monitoring', 'Sharing, mail authentication, audit logs and alerts'), ('lic', 'Licensing & Adoption', 'What is paid for, assigned and used'),
                          ('cop', 'Copilot & Cowork Readiness', 'Licences, identity protection, oversharing and governance before and during rollout'), ('dsec', 'Data Security & Governance', 'Purview, Secure Score data actions, identity governance and incidents'),
@@ -639,6 +641,10 @@ def ch_basis(S, c):
 
 FNS = {'summary': ch_summary, 'method': ch_method, 'cover': ch_cover, 'identity': ch_identity, 'ca': ch_ca, 'priv': ch_priv, 'apps': ch_apps, 'dev': ch_dev, 'data': ch_data, 'lic': ch_lic, 'cop': ch_cop, 'dsec': ch_dsec, 'subs': ch_subs, 'gaps': ch_gaps,
        'road': ch_road, 'frame': ch_frame, 'evid': ch_evid, 'na': ch_na, 'tests': ch_tests, 'reg': ch_reg, 'basis': ch_basis}
+
+
+import m365_report_deep as _deep  # noqa: E402
+FNS.update({'idm': _deep.ch_idm, 'sign': _deep.ch_sign, 'wl': _deep.ch_wl})
 
 
 def build_pdf(cust, run, tests=None, owners=None):

@@ -66,6 +66,16 @@ def fixture(deny=(), tid=TID, many=False):
         '/v1.0/deviceManagement/windowsAutopilotDeploymentProfiles': {'value': []},
         '/v1.0/deviceManagement/deviceEnrollmentConfigurations': {'value': []},
         "/v1.0/reports/getOffice365ActiveUserDetail(period='D30')": {'value': [{'hasTeamsLicense': True, 'teamsLastActivityDate': '', 'isDeleted': False}, {'hasTeamsLicense': True, 'teamsLastActivityDate': '2026-11-20', 'isDeleted': False}]},
+        '/v1.0/auditLogs/signIns': {'value': [
+            {'userPrincipalName': 'a@x.com', 'createdDateTime': '2026-11-30T10:00:00Z', 'location': {'countryOrRegion': 'AE', 'city': 'Dubai'}, 'status': {'errorCode': 0}, 'clientAppUsed': 'Browser', 'conditionalAccessStatus': 'success', 'deviceDetail': {'isManaged': True}, 'ipAddress': '1.1.1.1'},
+            {'userPrincipalName': 'a@x.com', 'createdDateTime': '2026-11-30T11:00:00Z', 'location': {'countryOrRegion': 'RU', 'city': 'Moscow'}, 'status': {'errorCode': 50126}, 'clientAppUsed': 'IMAP4', 'riskLevelDuringSignIn': 'high', 'riskState': 'atRisk', 'conditionalAccessStatus': 'notApplied', 'deviceDetail': {}, 'ipAddress': '2.2.2.2'}]},
+        '/v1.0/identityProtection/riskyUsers': {'value': [{'userPrincipalName': 'a@x.com', 'riskLevel': 'high', 'riskState': 'atRisk'}]},
+        '/v1.0/identityProtection/riskDetections': {'value': [{'userPrincipalName': 'a@x.com', 'riskEventType': 'anonymizedIPAddress', 'riskLevel': 'medium', 'location': {'countryOrRegion': 'RU'}}]},
+        '/v1.0/devices': {'value': [{'id': 'd1', 'operatingSystem': 'Windows', 'trustType': 'AzureAd', 'isManaged': True, 'isCompliant': True, 'registeredOwners': [{'userPrincipalName': 'a@x.com'}]}, {'id': 'd2', 'operatingSystem': 'iOS', 'trustType': 'Workplace', 'isManaged': False, 'registeredOwners': [{'userPrincipalName': 'a@x.com'}]}]},
+        "/v1.0/reports/getMailboxUsageDetail(period='D30')": {'value': [{'isDeleted': False, 'storageUsedInBytes': 95, 'prohibitSendReceiveQuotaInBytes': 100, 'lastActivityDate': '2026-11-01', 'recipientType': 'User'}]},
+        "/v1.0/reports/getSharePointSiteUsageDetail(period='D30')": {'value': [{'isDeleted': False, 'siteUrl': 'https://x/sites/a', 'storageUsedInBytes': 2000000000, 'lastActivityDate': '', 'fileCount': 5}]},
+        "/v1.0/reports/getOneDriveUsageAccountDetail(period='D30')": {'value': [{'isDeleted': False, 'storageUsedInBytes': 10, 'lastActivityDate': '2026-11-20', 'fileCount': 2}]},
+        "/v1.0/reports/getTeamsUserActivityUserDetail(period='D30')": {'value': [{'isDeleted': False, 'lastActivityDate': '2026-11-20', 'teamChatMessageCount': 4, 'meetingCount': 1, 'callCount': 0}]},
         '/v1.0/admin/serviceAnnouncement/issues': {'value': [{'id': 'EX1', 'title': 'Mail delays', 'service': 'Exchange Online', 'classification': 'incident', 'status': 'investigating'}]},
         '/v1.0/security/attackSimulation/simulations': {'value': [{'displayName': 'Phish Q3', 'status': 'succeeded', 'launchDateTime': OLD, 'createdDateTime': OLD}]},
         '/v1.0/security/labels/retentionLabels': {'value': [{'displayName': 'Finance 7y', 'retentionDuration': {'days': 2555}, 'actionAfterRetentionPeriod': 'delete'}]},
@@ -77,7 +87,7 @@ def fixture(deny=(), tid=TID, many=False):
         '/v1.0/identityGovernance/lifecycleWorkflows/workflows': {'value': [{'id': 'w1', 'displayName': 'Leaver', 'category': 'leaver', 'isEnabled': True}]},
         '/v1.0/identityGovernance/termsOfUse/agreements': {'value': []},
         '/v1.0/security/cases/ediscoveryCases': {'value': [{'id': 'e1', 'displayName': 'Old case', 'status': 'active', 'createdDateTime': OLD}]},
-        '/v1.0/auditLogs/directoryAudits': {'value': [{'id': '1'}]}, '/v1.0/auditLogs/signIns': {'value': [{'id': '1'}]},
+        '/v1.0/auditLogs/directoryAudits': {'value': [{'id': '1'}]},
         '/v1.0/admin/sharepoint/settings': {'sharingCapability': 'externalUserAndGuestSharing'}}
     calls = []
 
@@ -702,3 +712,32 @@ class OnlyAssessorSignIn(unittest.TestCase):
             svc.new_invitation('x', 'u', 24, '')
         with self.assertRaises(ValueError):
             svc.connect_app('x', 'u', 'a', 'b', 'c', '2027-01-01')
+
+
+class DeepEvidenceTests(unittest.TestCase):
+    def test_signin_risk_devices_and_workloads(self):
+        f = run_facts(fixture())
+        d = f['signin_stats']['data']
+        self.assertEqual(d['total'], 2)
+        self.assertEqual({r['country'] for r in d['countries']}, {'AE', 'RU'})
+        self.assertEqual(d['risky_total'], 1)
+        self.assertEqual(d['legacy_total'], 1)
+        self.assertEqual(f['reg_devices']['data']['users_with_devices'], 1)
+        self.assertEqual(f['mbx_usage']['data']['near_quota'], 1)
+        self.assertEqual(f['spo_usage']['data']['inactive_180d'], 1)
+        self.assertEqual(f['teams_usage']['data']['active'], 1)
+
+    def test_ca_matrix_states_and_missing(self):
+        import m365_deep as D
+        base = dict(id='1', name='p', state='enabled', inc_users=['All'], exc_users=[], inc_groups=[], exc_groups=[], inc_roles=[], exc_roles=[], inc_apps=['All'], client_apps=['all'], platforms=[], sign_in_risk=[], user_risk=[], grant=['mfa'], operator='OR', auth_strength=False, session=[], inc_guests=False, inc_locations=[], exc_locations=[])
+        m = {r['id']: r for r in D.ca_matrix([base])}
+        self.assertEqual(m['CA-B01']['status'], 'In place')
+        self.assertEqual(m['CA-B04']['status'], 'Missing')
+        self.assertEqual(m['CA-B05']['risk'], 'High')
+        ro = dict(base, state='enabledForReportingButNotEnforced')
+        self.assertEqual({r['id']: r for r in D.ca_matrix([ro])}['CA-B01']['status'], 'Report-only (not enforced)')
+
+    def test_mfa_analysis(self):
+        import m365_deep as D
+        a = D.mfa_analysis([{'upn': 'a', 'mfa': True, 'capable': True, 'admin': True, 'type': 'member', 'methods': ['fido2SecurityKey']}, {'upn': 'b', 'mfa': False, 'capable': False, 'admin': False, 'type': 'member', 'methods': []}])
+        self.assertEqual((a['registered'], a['admins_pr'], a['none']), (1, 1, ['b']))

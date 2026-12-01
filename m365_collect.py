@@ -69,7 +69,8 @@ def c_ca(g):
         c, gc = p.get('conditions') or {}, p.get('grantControls') or {}
         u, a = c.get('users') or {}, c.get('applications') or {}
         out.append({'id': p.get('id'), 'name': p.get('displayName'), 'state': p.get('state'), 'inc_users': u.get('includeUsers') or [], 'exc_users': u.get('excludeUsers') or [], 'inc_groups': u.get('includeGroups') or [],
-                    'exc_groups': u.get('excludeGroups') or [], 'inc_roles': u.get('includeRoles') or [], 'exc_roles': u.get('excludeRoles') or [], 'inc_apps': a.get('includeApplications') or [],
+                    'exc_groups': u.get('excludeGroups') or [], 'inc_roles': u.get('includeRoles') or [], 'exc_roles': u.get('excludeRoles') or [], 'inc_guests': bool(u.get('includeGuestsOrExternalUsers')), 'exc_guests': bool(u.get('excludeGuestsOrExternalUsers')),
+                    'inc_locations': (c.get('locations') or {}).get('includeLocations') or [], 'exc_locations': (c.get('locations') or {}).get('excludeLocations') or [], 'inc_apps': a.get('includeApplications') or [],
                     'client_apps': c.get('clientAppTypes') or [], 'platforms': (c.get('platforms') or {}).get('includePlatforms') or [], 'sign_in_risk': c.get('signInRiskLevels') or [], 'user_risk': c.get('userRiskLevels') or [],
                     'grant': gc.get('builtInControls') or [], 'operator': gc.get('operator'), 'auth_strength': bool((gc.get('authenticationStrength') or {}).get('id')), 'session': sorted((p.get('sessionControls') or {}).keys())})
     return rec('ca', 'partial' if trunc else 'ok', {'items': out}, truncated=trunc)
@@ -381,3 +382,15 @@ def run_one(key, fn, g):
         return rec(key, {'denied': 'denied', 'unavailable': 'unavailable'}.get(e.kind, 'error'), error=e.message, http=e.http)
     except Exception as e:  # a bug must show as an error, not as a pass
         return rec(key, 'error', error=type(e).__name__ + ': ' + str(e)[:160])
+
+
+def register_extra(extra):
+    have = {k for k, _ in COLLECTORS}
+    COLLECTORS.extend(x for x in extra if x[0] not in have)
+
+
+try:  # m365_deep registers its collectors; harmless when it is imported first
+    import m365_deep as _deep
+    register_extra(getattr(_deep, 'DEEP_COLLECTORS', []))
+except ImportError:
+    pass
