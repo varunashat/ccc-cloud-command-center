@@ -17,6 +17,8 @@ SRC_HOWTO = LEARN + 'move-resource-group-and-subscription'
 SRC_VM = LEARN + 'move-limitations/virtual-machines-move-limitations'
 SRC_NET = LEARN + 'move-limitations/networking-move-limitations'
 SRC_APP = LEARN + 'move-limitations/app-service-move-limitations'
+SRC_RSV = 'https://learn.microsoft.com/en-us/azure/backup/backup-azure-move-recovery-services-vault'
+SRC_MI = 'https://learn.microsoft.com/en-us/entra/identity/managed-identities-azure-resources/known-issues'
 CHECKED = '2026-12-01'
 FREEZE_H = 4          # [L] management operations blocked for up to four hours
 BATCH = 200           # [N] resources per move request; Learn caps a request at 800 and warns that fewer can still time out
@@ -69,7 +71,8 @@ T = {
     'microsoft.web/certificates': ('prep', 'Uploaded or imported certificates must be deleted and re-uploaded; free managed certificates cannot move.', SRC_APP, 'reconfig', 'Delete, move the app, re-upload or re-create the certificate.'),
     'microsoft.web/hostingenvironments': ('rebuild', 'App Service Environments cannot be moved.', SRC_APP, 'heavy', 'Deploy a new ASE in the destination and re-create the apps there (backup and restore).'),
     'microsoft.keyvault/vaults': ('move', 'Supported, except key vaults that are used to encrypt disks.', SRC_TABLE, 'none', 'Confirm no disk encryption set or ADE VM uses it. Vault access policies stay (same tenant).'),
-    'microsoft.recoveryservices/vaults': ('prep', 'Supported for subscription moves, but vault moves have their own limitations; backup items must be checked.', SRC_TABLE, 'reconfig', 'Run validateMoveResources; stop backups and read the Recovery Services vault limitations before moving. [N] The detailed vault page was not retrieved in this release.'),
+    'microsoft.recoveryservices/vaults': ('prep', 'Supported for Azure Backup vaults in the same tenant, with limits: only one vault per region can be moved at a time; if the vault holds VM backup data, the protected VMs must move to the same subscription; vaults with cross-subscription protected VMs cannot move; a customer-managed-key encrypted vault is not supported; the region cannot change. Azure Site Recovery vaults are moved manually.', SRC_RSV, 'reconfig',
+                                         'Move VMs and vault to the same subscription in one plan, one vault per region at a time. Re-check backup after the move. If the VMs do not move, their existing recovery points stay in the vault until they expire. (Source: Azure Backup move article, read through search results; the page itself could not be opened.)'),
     'microsoft.operationalinsights/workspaces': ('move', 'Supported. Unlink any linked automation account first.', SRC_TABLE, 'none', 'Unlink the automation account, move, re-link.'),
     'microsoft.operationsmanagement/solutions': ('move', 'Supported.', SRC_TABLE, 'none', 'Moves with the workspace.'),
     'microsoft.insights/components': ('move', 'Supported, but the resource ID changes; data sent under the old ID is only reachable through the Log Analytics workspace.', SRC_TABLE, 'none', 'Update instrumentation references if they use the resource ID.'),
@@ -84,6 +87,49 @@ T = {
     'microsoft.servicebus/namespaces': ('move', 'Supported.', SRC_TABLE, 'none', 'Move with the group.'),
     'microsoft.cognitiveservices/accounts': ('move', 'Supported.', SRC_TABLE, 'none', 'Move with the group.'),
 }
+_M = lambda why, how='Move with the group.', d='none': ('move', why, SRC_TABLE, d, how)
+_R = lambda why, how, d='stateless': ('rebuild', why, SRC_TABLE, d, how)
+T.update({
+    'microsoft.automation/automationaccounts': _M('Supported. System- and user-assigned managed identities move automatically with the Automation account. Runbooks must be in the same resource group as the account.', 'Move the account with its runbooks.'),
+    'microsoft.cdn/profiles': _M('Supported, including Azure Front Door Standard/Premium profiles, endpoints, routes and WAF policies.'),
+    'microsoft.containerregistry/registries': _M('Supported.'),
+    'microsoft.datafactory/factories': _M('Supported.'),
+    'microsoft.databricks/workspaces': _R('Databricks workspaces cannot be moved.', 'Create a workspace in the destination and migrate notebooks, jobs, clusters and data (export/import or Terraform).', 'stateful'),
+    'microsoft.databricks/accessconnectors': _R('Databricks access connectors cannot be moved.', 'Re-create with the workspace and re-grant storage access.', 'reconfig'),
+    'microsoft.apimanagement/service': _M('Supported, except an API Management service on the Consumption SKU.', 'Check the SKU; move with the group.'),
+    'microsoft.appconfiguration/configurationstores': _M('Supported.'),
+    'microsoft.batch/batchaccounts': _M('Supported.'),
+    'microsoft.botservice/botservices': _M('Supported.'),
+    'microsoft.communication/communicationservices': _M('Supported. A resource with attached phone numbers cannot move to a subscription in a different data location or one that does not support phone numbers.', 'Check phone numbers and data location.'),
+    'microsoft.containerinstance/containergroups': _R('Container groups cannot be moved.', 'Redeploy the container group in the destination from its template.', 'stateless'),
+    'microsoft.datamigration/services': _R('Database Migration Service resources cannot be moved.', 'Re-create the migration service and projects in the destination.', 'reconfig'),
+    'microsoft.datamigration/sqlmigrationservices': _R('SQL migration services cannot be moved.', 'Re-create in the destination.', 'reconfig'),
+    'microsoft.desktopvirtualization/hostpools': _M('Supported.'), 'microsoft.desktopvirtualization/workspaces': _M('Supported.'),
+    'microsoft.desktopvirtualization/applicationgroups': _M('Supported.'), 'microsoft.desktopvirtualization/scalingplans': _M('Supported.'),
+    'microsoft.hdinsight/clusters': ('prep', 'Supported, but the cluster networking resources (NICs, load balancers) cannot move across subscriptions. Move other resources such as the storage account first, then move the cluster on its own.', SRC_TABLE, 'reconfig', 'Move the storage account first, then the cluster alone.'),
+    'microsoft.hybridcompute/machines': _M('Supported (Azure Arc-enabled servers).'),
+    'microsoft.logic/workflows': _M('Supported.'), 'microsoft.logic/integrationaccounts': _M('Supported.'),
+    'microsoft.documentdb/databaseaccounts': _M('Supported for Azure Cosmos DB accounts that use request units. Mongo vCore clusters and Cassandra managed instances are not supported.', 'Check the account type.'),
+    'microsoft.documentdb/mongoclusters': _R('Azure DocumentDB (Mongo vCore) clusters cannot be moved.', 'Create a cluster in the destination and migrate the data.', 'stateful'),
+    'microsoft.documentdb/cassandraclusters': _R('Managed Instance for Apache Cassandra cannot be moved.', 'Create a cluster in the destination and migrate the data.', 'stateful'),
+    'microsoft.insights/actiongroups': _M('Supported.'), 'microsoft.insights/alertrules': _M('Supported.'), 'microsoft.insights/scheduledqueryrules': _M('Supported.'),
+    'microsoft.insights/metricalerts': _R('Metric alert rules cannot be moved.', 'Re-create the alert rules in the destination (export and redeploy the template).', 'reconfig'),
+    'microsoft.insights/diagnosticsettings': _R('Diagnostic settings cannot be moved.', 'Re-create them on the moved resources, pointing at the workspace or storage in the destination.', 'reconfig'),
+    'microsoft.devices/iothubs': _M('Supported.'), 'microsoft.eventgrid/topics': _M('Supported.'), 'microsoft.eventgrid/domains': _M('Supported.'), 'microsoft.eventgrid/systemtopics': _M('Supported.'),
+    'microsoft.kusto/clusters': _M('Supported.'), 'microsoft.purview/accounts': _M('Supported.'),
+    'microsoft.maintenance/maintenanceconfigurations': _R('Maintenance configurations cannot be moved.', 'Re-create the configuration and re-assign it to the moved resources.', 'reconfig'),
+    'microsoft.machinelearningservices/workspaces': _R('Azure Machine Learning workspaces cannot be moved.', 'Create a workspace in the destination and re-register models, datasets and endpoints.', 'stateful'),
+    'microsoft.search/searchservices': _M('Supported.'),
+    'microsoft.synapse/workspaces': _R('Synapse workspaces cannot be moved.', 'Create a workspace in the destination and redeploy pipelines, pools and data.', 'stateful'),
+    'microsoft.sql/instancepools': _R('SQL instance pools cannot be moved.', 'Re-create in the destination.', 'heavy'), 'microsoft.sql/virtualclusters': _R('SQL virtual clusters cannot be moved.', 'Re-create in the destination.', 'heavy'),
+    'microsoft.streamanalytics/clusters': _R('Stream Analytics clusters cannot be moved.', 'Re-create in the destination.', 'stateless'),
+    'microsoft.streamanalytics/streamingjobs': _M('Supported, but a job cannot be moved while it is running.', 'Stop the job, move, start it again.'),
+    'microsoft.signalrservice/signalr': _M('Supported.'), 'microsoft.storagesync/storagesyncservices': _M('Supported.'),
+    'microsoft.virtualmachineimages/imagetemplates': _R('Image templates cannot be moved.', 'Re-create the image template in the destination.', 'reconfig'),
+    'microsoft.resources/deployments': _R('Deployment records cannot be moved.', 'Nothing to do: deployment history is not needed after the move.', 'none'),
+    'microsoft.authorization/locks': _R('Resource locks cannot be moved.', 'Re-create the locks after the move.', 'none'),
+    'microsoft.authorization/policyassignments': _R('Policy assignments cannot be moved.', 'Re-apply policy through the destination landing zone.', 'none'),
+})
 UNKNOWN = ('validate', 'This resource type is not in the verified table used by this tool.', SRC_TABLE, 'none', 'Run validateMoveResources against the destination and read the result before planning.')
 PE_OK = {'microsoft.aadiam/privatelinkforazuread', 'microsoft.documentdb/databaseaccounts', 'microsoft.kusto/clusters', 'microsoft.signalrservice/signalr', 'microsoft.signalrservice/webpubsub', 'microsoft.sql/servers',
          'microsoft.storagesync/storagesyncservices', 'microsoft.synapse/workspaces', 'microsoft.synapse/privatelinkhubs', 'microsoft.hybridcompute/privatelinkscopes', 'microsoft.dbformysql/flexibleservers'}
@@ -192,6 +238,12 @@ def classify(r, ctx):
             steps.append('The app is on an App Service Environment: it can move, but stays associated with the original environment.')
         if steps:
             return _res(r, 'prep', ' '.join(steps), SRC_APP, 'reconfig', ' '.join(steps), ['App Service networking'])
+    if t == 'microsoft.apimanagement/service' and _sku(r) == 'consumption':
+        return _res(r, 'rebuild', 'An API Management service on the Consumption SKU cannot be moved.', SRC_TABLE, 'stateless', 'Deploy a new instance in the destination and import the APIs (APIOps or backup and restore).', ['Consumption SKU'])
+    if t == 'microsoft.streamanalytics/streamingjobs' and _low(p.get('jobState')) == 'running':
+        return _res(r, 'prep', 'The job is running; Stream Analytics jobs cannot be moved while running.', SRC_TABLE, 'reconfig', 'Stop the job, move it, start it again.', ['running job'])
+    if t == 'microsoft.recoveryservices/vaults' and (p.get('encryption') or {}).get('keyVaultProperties'):
+        return _res(r, 'rebuild', 'The vault is encrypted with a customer-managed key, which blocks a move.', SRC_RSV, 'heavy', 'Create a vault in the destination and re-protect the workloads; keep the old vault until its recovery points expire.', ['CMK'])
     if t == 'microsoft.storage/storageaccounts':
         acl = p.get('networkAcls') or {}
         steps = []
@@ -210,7 +262,7 @@ def classify(r, ctx):
         if p.get('enableRbacAuthorization'):
             return _res(r, 'move', why + ' The vault uses Azure RBAC for data access: its role assignments do not move and must be recreated.', src, dtc, how, flags)
     uai = list((r.get('identity') or {}).get('userAssignedIdentities') or {}) if isinstance(r.get('identity'), dict) else []
-    if uai and cls == 'move':
+    if uai and cls == 'move' and t != 'microsoft.automation/automationaccounts':
         flags.append('user-assigned identity')
         why += ' It uses a user-assigned managed identity, which cannot move: re-assign a new identity after the move.'
         return _res(r, 'prep', why, src, 'identity', 'Create the replacement identity, re-assign it, recreate role assignments.', flags)
@@ -251,6 +303,60 @@ def _fmt(mins):
         return f'{int(mins)} min'
     h = mins / 60
     return f'{h:.1f} h' if h < 48 else f'{h / 24:.1f} days'
+
+
+DIAG_TYPES = ('microsoft.keyvault/vaults', 'microsoft.sql/servers/databases', 'microsoft.sql/servers', 'microsoft.storage/storageaccounts', 'microsoft.web/sites', 'microsoft.network/azurefirewalls', 'microsoft.network/applicationgateways',
+              'microsoft.network/loadbalancers', 'microsoft.network/networksecuritygroups', 'microsoft.network/virtualnetworkgateways', 'microsoft.network/publicipaddresses', 'microsoft.containerservice/managedclusters',
+              'microsoft.recoveryservices/vaults', 'microsoft.operationalinsights/workspaces', 'microsoft.eventhub/namespaces', 'microsoft.servicebus/namespaces', 'microsoft.cache/redis', 'microsoft.apimanagement/service',
+              'microsoft.documentdb/databaseaccounts', 'microsoft.dbformysql/flexibleservers', 'microsoft.dbforpostgresql/flexibleservers', 'microsoft.automation/automationaccounts', 'microsoft.logic/workflows',
+              'microsoft.datafactory/factories', 'microsoft.cognitiveservices/accounts', 'microsoft.cdn/profiles', 'microsoft.containerregistry/registries', 'microsoft.network/bastionhosts', 'microsoft.compute/virtualmachines')
+DIAG_MAX = 400
+
+
+def collect_extra(call, tenant, inv, subs, arm, progress=lambda m: None, budget_s=150):
+    """Read-only evidence the move decision needs and Resource Graph does not hold: resource locks (per subscription) and diagnostic settings (per resource, bounded). Never raises."""
+    import time
+    t0 = time.time()
+    out = {'locks': [], 'locks_ok': {}, 'diag': [], 'diag_checked': 0, 'diag_candidates': 0, 'diag_note': '', 'errors': []}
+    for sub in subs:
+        progress('Reading resource locks…')
+        url = f'{arm}/subscriptions/{sub}/providers/Microsoft.Authorization/locks?api-version=2016-09-01'
+        try:
+            pages = 0
+            while url and pages < 20:
+                d = call('GET', url, None, tenant) or {}
+                for x in d.get('value') or []:
+                    rid = x.get('id') or ''
+                    out['locks'].append({'name': x.get('name'), 'level': (x.get('properties') or {}).get('level'), 'scope': rid.split('/providers/Microsoft.Authorization/locks')[0], 'notes': (x.get('properties') or {}).get('notes') or ''})
+                url, pages = d.get('nextLink'), pages + 1
+            out['locks_ok'][sub] = True
+        except Exception as e:
+            out['locks_ok'][sub] = False
+            out['errors'].append(f'locks {sub}: {str(e)[:150]}')
+    cand = [r for r in inv if _low(r.get('type')) in DIAG_TYPES]
+    cand.sort(key=lambda r: DIAG_TYPES.index(_low(r.get('type'))))
+    out['diag_candidates'] = len(cand)
+    for r in cand[:DIAG_MAX]:
+        if time.time() - t0 > budget_s:
+            out['diag_note'] = 'Stopped at the time budget.'
+            break
+        if out['diag_checked'] % 25 == 0:
+            progress(f'Reading diagnostic settings ({out["diag_checked"]} of {min(len(cand), DIAG_MAX)})…')
+        try:
+            d = call('GET', f"{arm}{r.get('id')}/providers/Microsoft.Insights/diagnosticSettings?api-version=2021-05-01-preview", None, tenant) or {}
+            out['diag_checked'] += 1
+            for x in d.get('value') or []:
+                pr = x.get('properties') or {}
+                out['diag'].append({'resource': r.get('name'), 'type': r.get('type'), 'rg': r.get('resourceGroup'), 'setting': x.get('name'), 'workspace': (pr.get('workspaceId') or '').split('/')[-1], 'storage': (pr.get('storageAccountId') or '').split('/')[-1],
+                                    'eventhub': bool(pr.get('eventHubAuthorizationRuleId'))})
+        except Exception as e:
+            out['errors'].append(f"diagnostic settings {r.get('name')}: {str(e)[:100]}")
+            if len(out['errors']) > 12:
+                out['diag_note'] = 'Stopped after repeated errors.'
+                break
+    if len(cand) > DIAG_MAX and not out['diag_note']:
+        out['diag_note'] = f'Checked the {DIAG_MAX} most important of {len(cand)} resources that can have diagnostic settings; the rest must be exported from the portal or by policy.'
+    return out
 
 
 def build(ev, subs, target='', now=None):
@@ -335,10 +441,27 @@ def build(ev, subs, target='', now=None):
     pol = [x for x in (ev.get('policy') or []) if '/resourcegroups/' in _low(x.get('scope'))]
     plans = {s: sorted(k for k, v in (v or {}).items() if _low(v) == 'standard') for s, v in (ev.get('defender_plans') or {}).items()}
     worst_h = max([r['downtime_high'] for r in out_rgs] + [0])
-    ident = {'role_assignments_to_recreate': len(low_scope), 'sample_scopes': sorted({x.get('scope') for x in low_scope})[:20], 'uai_identities_in_use': len(ids_uai),
-             'resource_policy_assignments': len(pol), 'defender_plans': plans, 'managed_identity_note': 'System-assigned identities: Learn does not state how they behave on a move; confirm in the pilot that the identity and its role assignments still work. [N]'}
+    ex = ev.get('migration_extra')
+    locks, diag = [], {}
+    sysmi = [r for r in inv if isinstance(r.get('identity'), dict) and 'systemassigned' in _low(r['identity'].get('type'))]
+    if ex:
+        for l in ex['locks']:
+            sc = _low(l['scope'])
+            ro = _low(l['level']) == 'readonly'
+            kind = 'resource group' if '/resourcegroups/' in sc and '/providers/' not in sc else 'subscription' if '/resourcegroups/' not in sc else 'resource'
+            rgn = sc.split('/resourcegroups/')[1].split('/')[0] if '/resourcegroups/' in sc else ''
+            locks.append({**l, 'kind': kind, 'rg': rgn, 'blocks': ro, 'sub': sc.split('/subscriptions/')[1].split('/')[0] if '/subscriptions/' in sc else ''})
+        for g in out_rgs:
+            mine = [l for l in locks if l['blocks'] and (l['kind'] == 'subscription' and l['sub'] == _low(g['sub']) or l['rg'] == _low(g['rg']) and l['sub'] == _low(g['sub']))]
+            g['lock_blocker'] = bool(mine)
+            g['locks'] = len([l for l in locks if l['rg'] == _low(g['rg']) and l['sub'] == _low(g['sub'])])
+            if mine:
+                g['flags'] = sorted(set(g['flags']) | {'read-only lock'})
+        diag = {'checked': ex['diag_checked'], 'candidates': ex['diag_candidates'], 'settings': ex['diag'][:800], 'note': ex['diag_note'], 'errors': ex['errors'][:10]}
+    ident = {'system_assigned_resources': len(sysmi), 'system_assigned_types': sorted({r['type'] for r in sysmi})[:20], 'role_assignments_to_recreate': len(low_scope), 'sample_scopes': sorted({x.get('scope') for x in low_scope})[:20], 'uai_identities_in_use': len(ids_uai),
+             'resource_policy_assignments': len(pol), 'defender_plans': plans, 'managed_identity_note': 'Managed identities: Microsoft documents that Automation account identities move with the account, and that role assignments on a moved resource become orphaned. For other services Microsoft does not document what happens to a system-assigned identity in a same-tenant move; Microsoft documents "disable and re-enable" for system-assigned identities only after a directory (tenant) transfer. Test token acquisition for every moved resource that uses an identity, recreate its role assignments, and only if it fails disable and re-enable the identity (a precaution, [N]).'}
     return {'generated': (now or dt.datetime.now(dt.timezone.utc)).isoformat(timespec='seconds'), 'checked_against_learn': CHECKED, 'subscriptions': list(subs), 'target': str(target or '').strip()[:120],
-            'totals': tot, 'types': sorted(types.values(), key=lambda t: (-ORDER[t['cls']], -t['count'])), 'resource_groups': out_rgs, 'rebuild': rbl, 'prep_items': [r for g in rgs.values() for r in g['items'] if r['cls'] == 'prep'][:600],
+            'locks': locks, 'locks_collected': bool(ex), 'diagnostics': diag, 'diagnostics_collected': bool(ex), 'totals': tot, 'types': sorted(types.values(), key=lambda t: (-ORDER[t['cls']], -t['count'])), 'resource_groups': out_rgs, 'rebuild': rbl, 'prep_items': [r for g in rgs.values() for r in g['items'] if r['cls'] == 'prep'][:600],
             'validate_types': [t['type'] for t in types.values() if t['cls'] == 'validate'], 'span': span, 'identity': ident, 'worst_rg_downtime_text': _fmt(worst_h),
             'totals_note': 'Child resources (extensions, databases, links) are counted separately and follow their parent.', 'rows': rows[:6000], 'phases': phases(tot, out_rgs, rbl, ident, span, target)}
 
@@ -357,7 +480,7 @@ def phases(tot, rgs, rbl, ident, span, target):
             'Check quota and region capacity in the destination for every resource you will re-create.',
             'Apply the landing-zone baseline: management group, Azure Policy, budgets, Defender plans (' + (', '.join(sorted({p for v in ident['defender_plans'].values() for p in v})[:8]) or 'none found') + '), diagnostic settings, networking hub.',
             'Create destination resource groups. Remember a move needs the moveResources action on the source group and write on the destination group.',
-            'Remove or pre-plan read-only locks: a read-only lock on either group or the subscription blocks a move.',
+            'Remove read-only locks on the source group, the destination group and the subscription: they block a move. Locks cannot be moved; re-create them afterwards (see the Locks sheet).',
             f'Export role assignments ({ident["role_assignments_to_recreate"]} at resource-group or resource scope found) and tags; they do not move and must be recreated.']),
         ('3', 'Prepare the resources', '1-3 weeks', 'Workload owners + Noventiq', [
             f'Consolidate dependent resources into one resource group before a subscription move' + (f' ({len(span)} virtual network group(s) span several resource groups).' if span else '.'),
@@ -373,7 +496,7 @@ def phases(tot, rgs, rbl, ident, span, target):
             f'Wave 3 ({len(w[3])} group(s)): groups with items to rebuild; run the move for the movable part, then cut over to the rebuilt services in an agreed window.',
             'Move in batches (we use up to 200 resources per request; Microsoft caps a request at 800 and warns that smaller requests can still time out).']),
         ('6', 'Validate and cut over', '1-2 days per wave', 'Workload owner + Noventiq', [
-            'Re-create role assignments, tags, locks, policy exemptions, diagnostic settings, alert rules and backup configuration.',
+            'Re-create role assignments, tags, locks, policy exemptions, diagnostic settings (they cannot move), metric alert rules and backup configuration. Test token acquisition for every resource that uses a managed identity.',
             'Update everything that uses the old resource IDs: IaC, pipelines, dashboards, monitoring, scripts, cost-management budgets.',
             'Update DNS and allow-lists for any public IP that changed. Re-run smoke tests and the security checks.']),
         ('7', 'Rollback plan', 'Defined before wave 1', 'Noventiq migration lead', [
@@ -440,6 +563,8 @@ def build_xlsx(plan, customer=''):
     sheet('Resources', ['Name', 'Type', 'Resource group', 'Subscription', 'Location', 'Result', 'Why', 'What to do', 'Source'], [(r['name'], r['type'], r['rg'], r['sub'], r['location'], CLS[r['cls']], r.get('why') or tt.get(_low(r['type']), {}).get('why', ''), r.get('how') or tt.get(_low(r['type']), {}).get('how', ''), r.get('source') or tt.get(_low(r['type']), {}).get('source', '')) for r in plan['rows']],
           [32, 44, 28, 38, 14, 22, 70, 70, 50])
     sheet('Rebuild', ['Resource type', 'Count', 'Why', 'Approach', 'Estimated downtime (planning)', 'Resources'], [(d['type'], d['count'], d['why'], d['how'], d['estimate'], '; '.join(d['names'])) for d in plan['rebuild']], [44, 8, 60, 70, 24, 80])
+    sheet('Locks', ['Lock', 'Level', 'Kind', 'Scope', 'Blocks a move', 'Notes'], [(l['name'], l['level'], l['kind'], l['scope'], 'yes' if l['blocks'] else 'no', l['notes']) for l in plan.get('locks', [])], [30, 14, 16, 90, 14, 40])
+    sheet('Diagnostics', ['Resource', 'Type', 'Resource group', 'Setting', 'Workspace', 'Storage', 'Event hub'], [(x['resource'], x['type'], x['rg'], x['setting'], x['workspace'], x['storage'], 'yes' if x['eventhub'] else '') for x in (plan.get('diagnostics') or {}).get('settings', [])], [30, 44, 28, 26, 30, 30, 10])
     sheet('Plan', ['Phase', 'Title', 'Duration', 'Owner', 'Task'], [(p['n'], p['title'], p['duration'], p['owner'], k) for p in plan['phases'] for k in p['tasks']], [7, 28, 22, 34, 120])
     sheet('Checklist', ['Check', 'Requirement', 'Source', 'Done'], [(a, b, c, '') for a, b, c in CHECKLIST], [20, 80, 70, 10])
     sheet('Commands', ['Purpose', 'Command'], COMMANDS, [50, 140])
@@ -523,6 +648,26 @@ def build_pdf(plan, customer='', when=None):
                 f"User-assigned managed identities in use by {i['uai_identities_in_use']} identity reference(s): the identities cannot move and must be re-created and re-assigned.", i['managed_identity_note'],
                 'Azure Policy in the destination applies after the move; a policy that denies a setting can block the move (RequestDisallowedByPolicy).',
                 'Resource IDs change. Update IaC, pipelines, dashboards, alerts, scripts and cost budgets.', 'Tags, policy and role assignments do not transfer automatically between resource groups; reapply them.'])
+    if i.get('system_assigned_resources'):
+        S.append(Paragraph(f"{i['system_assigned_resources']} resource(s) use a system-assigned identity ({E(', '.join(x.split('/')[-1] for x in i['system_assigned_types'][:8]))}). After each move, test that the identity can still get a token and reach its targets; recreate its role assignments.", BODY))
+        S.append(Paragraph('Source: ' + f'<link href="{SRC_MI}">{SRC_MI}</link>', NOTE))
+    S.append(Paragraph('Resource locks', H2))
+    if plan.get('locks_collected'):
+        lk = plan['locks']
+        bl = [x for x in lk if x['blocks']]
+        S.append(Paragraph(f"{len(lk)} lock(s) read; {len(bl)} read-only lock(s). Microsoft states that a read-only lock on the source resource group, the destination resource group or the subscription blocks a move; locks themselves cannot be moved and must be re-created.", BODY))
+        if lk:
+            S.append(table([['Lock', 'Level', 'Scope', 'Effect']] + [[E(x['name']), E(x['level']), E(x['scope'].split('/subscriptions/')[-1][:80]), 'Blocks the move: remove before, re-create after' if x['blocks'] else 'Re-create after the move'] for x in lk[:60]], [FW * .2, FW * .12, FW * .46, FW * .22]))
+    else:
+        S.append(Paragraph('Locks were not read in this run (older assessment or no permission). Check the groups and subscriptions for read-only locks before scheduling.', NOTE))
+    S.append(Paragraph('Diagnostic settings', H2))
+    dg = plan.get('diagnostics') or {}
+    if plan.get('diagnostics_collected'):
+        S.append(Paragraph(f"Checked {dg.get('checked', 0)} of {dg.get('candidates', 0)} resources that can have diagnostic settings; {len(dg.get('settings') or [])} setting(s) found. Diagnostic settings cannot be moved and the resource ID changes, so re-create each setting after the move and point it at the destination workspace or storage account. {E(dg.get('note') or '')}", BODY))
+        if dg.get('settings'):
+            S.append(table([['Resource', 'Type', 'Setting', 'Sends to']] + [[E(x['resource']), E(str(x['type']).split('/')[-1]), E(x['setting']), E(', '.join(y for y in (('workspace ' + x['workspace']) if x['workspace'] else '', ('storage ' + x['storage']) if x['storage'] else '', 'event hub' if x['eventhub'] else '') if y))] for x in dg['settings'][:60]], [FW * .26, FW * .18, FW * .2, FW * .36]))
+    else:
+        S.append(Paragraph('Diagnostic settings were not read in this run.', NOTE))
     if i['defender_plans']:
         S.append(table([['Subscription', 'Defender plans on (Standard)']] + [[E(k), E(', '.join(v) or 'none')] for k, v in i['defender_plans'].items()], [FW * .4, FW * .6]))
         S.append(Paragraph('Enable the same Defender plans on the destination subscription; plan settings belong to the subscription, not the resource.', NOTE))
@@ -542,13 +687,15 @@ def build_pdf(plan, customer='', when=None):
         S.append(Paragraph(f'<font name="Courier" size="7.5">{E(b).replace(chr(10), "<br/>")}</font>', NOTE))
     S.append(PageBreak())
     h1(S, 9, 'Basis and Limits')
-    bullets(S, ['Source of truth for what moves: the Microsoft Learn move-support table and the virtual machine, networking and App Service move-limitation pages, checked ' + plan['checked_against_learn'] + '. Items marked [N] are Noventiq practice, not Microsoft statements.',
-                'The classification uses the Resource Graph inventory (type, SKU, properties). Anything that needs a deeper look (locks, diagnostic settings, data-plane settings, Recovery Services vault contents) is flagged, not assumed.',
+    bullets(S, ['Source of truth for what moves: the Microsoft Learn move-support table (read in full for the services in this tool), the virtual machine, networking and App Service move-limitation pages and the Azure Backup vault move article, checked ' + plan['checked_against_learn'] + '. Items marked [N] are Noventiq practice, not Microsoft statements.',
+                'The classification uses the Resource Graph inventory (type, SKU, properties). Resource locks and diagnostic settings are read separately (read-only calls) and shown in chapter 6. Diagnostic settings are read for the most important resource types, up to a limit, and the report says how many were checked.',
                 'Moves are within one Microsoft Entra tenant. Cross-tenant moves and CSP or EA transfers follow separate Microsoft processes.',
-                'The Recovery Services vault limitations page, and the move rules for Automation, Data Factory, Logic Apps, API Management, Cosmos DB, Databricks, Container Registry, Event Grid and IoT Hub were not retrieved in this release; those types show as validate first.',
-                'Downtime figures are planning estimates. A validated pilot move replaces them. Nothing in this report moves, changes or deletes a resource.'])
+                'Not covered by this release: data-plane settings inside services (for example database firewall rules, key vault access policies, storage containers and queues), and these resource types, which show as validate first because their rows were not in the part of the Microsoft table retrieved: Microsoft.Relay, Microsoft.NotificationHubs, Microsoft.PowerBIDedicated, Microsoft.Migrate, restore point collections and Microsoft.Monitor.',
+                'The Azure Backup vault rules were read through search results because the page itself could not be opened; confirm them on the page before moving a vault.',
+                'Managed identities: Microsoft does not document how a system-assigned identity behaves in a same-tenant move for most services (Automation is documented). The report therefore tells you to test every identity after the move; see chapter 6.',
+                'This tool only reads. It does not run the Microsoft validation (validateMoveResources) because that needs a destination resource group and the move permission; run it as part of phase 3 for every move set. Downtime figures are planning estimates, replaced by measured values after the pilot.'])
     S.append(Paragraph('Microsoft Learn sources', H2))
-    bullets(S, [f'<link href="{u}">{E(u)}</link>' for u in (SRC_TABLE, SRC_HOWTO, SRC_VM, SRC_NET, SRC_APP)])
+    bullets(S, [f'<link href="{u}">{E(u)}</link>' for u in (SRC_TABLE, SRC_HOWTO, SRC_VM, SRC_NET, SRC_APP, SRC_RSV, SRC_MI)])
     buf = io.BytesIO()
     title = 'Azure Subscription Migration Plan'
 

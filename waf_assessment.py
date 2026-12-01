@@ -98,6 +98,10 @@ def run(rid, user, tenant, subs, customer, modules=None, target=''):
             progress('Classifying resources for the subscription migration plan…')
             try:
                 import waf_migrate
+                try:
+                    ev['migration_extra'] = waf_migrate.collect_extra(call, tenant, ev.get('inventory') or [], subs, eng.az.ARM, progress)
+                except Exception:
+                    logging.warning('waf migration extra evidence failed: %s', traceback.format_exc()[-300:])
                 res['migration'] = waf_migrate.build(ev, subs, target)
             except Exception:
                 logging.warning('waf migration plan failed: %s', traceback.format_exc()[-500:])

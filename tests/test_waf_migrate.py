@@ -80,5 +80,48 @@ class Migrate(unittest.TestCase):
         self.assertTrue(wm.build_pdf(self.plan, 'Fixture').startswith(b'%PDF'))
 
 
+class Extended(unittest.TestCase):
+    def test_added_rules_locks_and_diagnostics(self):
+        i = [r('Microsoft.Databricks/workspaces', 'dbx'), r('Microsoft.ApiManagement/service', 'apim-c', sku={'name': 'Consumption'}), r('Microsoft.ApiManagement/service', 'apim-d', sku={'name': 'Developer'}),
+             r('Microsoft.Automation/automationAccounts', 'auto', identity={'type': 'SystemAssigned', 'userAssignedIdentities': {'/x': {}}}), r('Microsoft.DocumentDB/mongoClusters', 'mongo'), r('Microsoft.Insights/metricAlerts', 'ma'),
+             r('Microsoft.StreamAnalytics/streamingjobs', 'asa', properties={'jobState': 'Running'}), r('Microsoft.RecoveryServices/vaults', 'rsv-cmk', properties={'encryption': {'keyVaultProperties': {'keyUri': 'x'}}}),
+             r('Microsoft.RecoveryServices/vaults', 'rsv'), r('Microsoft.HDInsight/clusters', 'hdi'), r('Microsoft.Relay/namespaces', 'relay'), r('Microsoft.KeyVault/vaults', 'kv', identity={'type': 'SystemAssigned'})]
+
+        def call(m, url, body, tenant):
+            if '/locks' in url:
+                return {'value': [{'name': 'ro', 'id': f'/subscriptions/{S}/resourceGroups/rg1/providers/Microsoft.Authorization/locks/ro', 'properties': {'level': 'ReadOnly'}},
+                                  {'name': 'cd', 'id': f'/subscriptions/{S}/providers/Microsoft.Authorization/locks/cd', 'properties': {'level': 'CanNotDelete'}}]}
+            return {'value': [{'name': 'diag1', 'properties': {'workspaceId': '/subscriptions/x/resourceGroups/a/providers/Microsoft.OperationalInsights/workspaces/law1'}}]}
+        ex = wm.collect_extra(call, 't', i, [S], 'https://management.azure.com')
+        self.assertEqual(len(ex['locks']), 2)
+        self.assertEqual(ex['diag_checked'], 6)          # key vault, 2 vaults, 2 API Management, automation
+        plan = wm.build({'inventory': i, 'backup': set(), 'rbac': [], 'policy': [], 'defender_plans': {}, 'migration_extra': ex}, [S], 'T')
+        by = {x['name']: x for x in plan['rows']}
+        for n in ('dbx', 'apim-c', 'mongo', 'ma', 'rsv-cmk'):
+            self.assertEqual(by[n]['cls'], 'rebuild', n)
+        for n in ('asa', 'hdi'):
+            self.assertEqual(by[n]['cls'], 'prep', n)
+        for n in ('apim-d', 'auto', 'rsv'):
+            self.assertIn(by[n]['cls'], ('move', 'prep'))
+        self.assertEqual(by['auto']['cls'], 'move')       # identities move with an Automation account
+        self.assertEqual(by['rsv']['cls'], 'prep')
+        self.assertEqual(by['relay']['cls'], 'validate')   # still not in the retrieved part of the table
+        g = plan['resource_groups'][0]
+        self.assertTrue(g['lock_blocker'])                 # read-only lock on the group
+        self.assertEqual(plan['identity']['system_assigned_resources'], 2)
+        self.assertEqual(plan['diagnostics']['checked'], 6)
+        self.assertTrue(wm.build_pdf(plan, 'X').startswith(b'%PDF'))
+        from openpyxl import load_workbook
+        wb = load_workbook(io.BytesIO(wm.build_xlsx(plan, 'X')))
+        self.assertEqual(sum(1 for _ in wb['Locks'].iter_rows(min_row=2)), 2)
+
+    def test_collect_extra_never_raises(self):
+        def bad(*a):
+            raise RuntimeError('denied')
+        ex = wm.collect_extra(bad, 't', [r('Microsoft.KeyVault/vaults', 'kv')], [S], 'https://management.azure.com')
+        self.assertFalse(ex['locks_ok'][S])
+        self.assertTrue(ex['errors'])
+
+
 if __name__ == '__main__':
     unittest.main()
