@@ -65,6 +65,7 @@ META.update({
     'GOV-05': ([(NIS2, 'Policies on risk analysis and security')], '3-6', 'Users acknowledge the policies.', 'Not applicable.'),
     'OBS-04': ([(NIS2, 'Incident handling')], '1-3', 'None.', 'Not applicable.'),
     'OBS-05': ([(NIS2, 'Incident handling')], '1-3', 'None.', 'Not applicable.'),
+    'QST-14': ([(SS, 'Score')], '0.5', 'None.', 'Not applicable.'),
     'OBS-06': ([(SS, 'Score')], '0.5', 'None.', 'Not applicable.'),
     'MDC-01': ([(SS, 'Apps'), (NIS2, 'Incident handling')], '1-3', 'None.', 'Not applicable.'),
     'LIC-05': ([], '0.5', 'None.', 'Not applicable.'),

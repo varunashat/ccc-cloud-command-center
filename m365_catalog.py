@@ -216,6 +216,7 @@ CONTROLS += [
     _q('QST-10', 'P', 'Copilot Credits spending policy and budget owner are defined for Cowork', 'A default spending policy is active, with a named owner reviewing usage and spend'),
     _q('QST-11', 'P', 'Cowork plugins, connectors, model families and browser use are decided by an administrator', 'Plugins are deployed or restricted by group, the model families and preview models are decided, and browser use is decided'),
     _q('QST-12', 'P', 'Oversharing remediation has been done before Copilot rollout', 'Site access reviews, restricted access and a data risk assessment have been run and findings tracked'),
+    _q('QST-14', 'L', 'Customer expectation for Microsoft Secure Score is agreed', 'The customer has stated a target Secure Score and which actions (for example data protection) are in scope, so the work effort can be sized. Put the current score and the target in the note'),
     _q('QST-13', 'P', 'Copilot interactions are audited and retained, and Copilot data loss prevention is in place', 'Audit and retention policies cover Copilot interactions; DLP for Copilot protects labelled content'),
     # Q data security
     _c('DSC-01', 'Q', 'Sensitivity labels published and applied', 'Labels exist, are published to users and applied (manual and automatic) to sensitive content', None, 'planned', None, guidance=OVS, limits=_PL, fallback='Purview portal: Information Protection > Sensitivity labels and label policies; export.', sev='High'),
@@ -282,6 +283,8 @@ for _c_ in CONTROLS:
         _c_['effort_days'] = _m[1] if _m else ''
         _c_['user_impact'] = _m[2] if _m else ''
         _c_['rollback'] = _m[3] if _m else ''
+# Not part of this engagement: Noventiq does not provide end-user lifecycle management (joiners, movers and leavers).
+OUT_OF_SCOPE = {'GOV-02': 'Lifecycle workflows for joiners, movers and leavers', 'QST-03': 'Leaver process'}
 CONTROLS.sort(key=lambda c: (c['domain'], c['id']))
 BY_ID = {c['id']: c for c in CONTROLS}
 

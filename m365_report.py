@@ -472,8 +472,31 @@ def ch_cop(S, c):
     S.append(PageBreak())
 
 
+def secure_score_block(S, c):
+    S.append(Paragraph('Microsoft Secure Score and Defender for Cloud Apps', H2))
+    d = ((c.facts.get('securescore') or {}).get('data') or {})
+    cur, mx = d.get('current'), d.get('max')
+    h = [x for x in d.get('history') or [] if x.get('current') is not None]
+    q = c.by.get('QST-14')
+    st_ = (c.by.get('MDC-01') or {}).get('result', 'not_assessed')
+    if cur is not None and mx:
+        chg = f"{h[0]['current'] - h[-1]['current']:+.1f}" if len(h) > 1 else 'n/a'
+        tiles(S, [(f'{cur:g} of {mx:g}', 'current Secure Score', 'navy'), (f'{100 * cur / mx:.0f}%', 'of the maximum', 'navy'), (chg, f"points since {h[-1]['date']}" if len(h) > 1 else 'trend not available', 'navy'),
+                  ({'passed': 'In use', 'gap': 'Actions open', 'not_assessed': 'Not assessed'}.get(st_, 'Not assessed'), 'Defender for Cloud Apps', 'green' if st_ == 'passed' else 'navy')], big=20)
+    else:
+        tiles(S, [('n/a', 'current Secure Score', 'navy'), ('n/a', 'trend', 'navy'), ({'passed': 'In use', 'gap': 'Actions open'}.get(st_, 'Not assessed'), 'Defender for Cloud Apps', 'navy')], big=20)
+        callout(S, 'Secure Score was not read:', 'The Secure Score permission has not been consented for this tenant. Grant SecurityEvents.Read.All and run again, or read the score in the Defender portal (Exposure management > Secure score) and record it with the customer target in control QST-14 below.', color=ORANGE, bg=colors.HexColor('#fdf3e3'))
+    t = finding_rows(c, ['OBS-06', 'MDC-01', 'DSC-05', 'QST-14'])
+    if t:
+        S.append(t)
+    if not q or q['result'] == 'not_assessed':
+        S.append(Paragraph('The customer expectation is not recorded yet. The work effort for data protection actions is defined from the current score plus the customer target and scope, so record both in QST-14 before an effort estimate is given.', NOTE))
+    S.append(Paragraph('Defender for Cloud Apps policies, connected apps, Cloud Discovery and session controls cannot be read with Microsoft Graph. Ask the customer for a Defender portal export of these (Cloud apps > Policies, App connectors, Cloud Discovery), or approve a separate read-only connection to the Defender for Cloud Apps API.', NOTE))
+
+
 def ch_dsec(S, c):
     h1(S, c.n('dsec'), 'Data Security & Governance', 'What Purview, Secure Score, identity governance and Defender can show with read-only roles, and what needs an export.')
+    secure_score_block(S, c)
     S.append(Paragraph('Data security (Purview)', H2))
     t = finding_rows(c, ['DSC-01', 'DSC-02', 'DSC-03', 'DSC-04', 'DSC-05', 'DSC-06', 'DSC-07', 'COL-02', 'QST-04'])
     if t:

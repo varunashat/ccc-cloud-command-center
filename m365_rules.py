@@ -589,6 +589,10 @@ def evaluate(facts, ref=None, tenant='', customer='', answers=None):
                 'frameworks': c.get('frameworks') or [], 'effort_days': c.get('effort_days', ''), 'user_impact': c.get('user_impact', ''), 'rollback': c.get('rollback', '')}
         name = c.get('rule')
         col = c.get('collector')
+        if c['id'] in cat.OUT_OF_SCOPE:
+            out.append({**base, 'result': 'not_applicable', 'evidence_type': 'configuration', 'observed': 'Out of scope: Noventiq does not provide end-user lifecycle management (joiners, movers and leavers) in this engagement. Not assessed and not counted as a gap.',
+                        'numerator': None, 'denominator': None, 'impact': '', 'recommendation': '', 'evidence_ref': '', 'reason': 'out_of_scope', 'items': [], 'items_total': 0})
+            continue
         if col == 'statement':
             a = (answers or {}).get(c['id'])
             ans = (a or {}).get('answer')

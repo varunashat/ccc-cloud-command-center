@@ -277,9 +277,9 @@ class Reference(unittest.TestCase):
         ch = {x['control_id']: x for x in rules.evaluate(self.facts, answers={'QST-01': {'answer': 'yes', 'note': 'IR plan v3', 'at': 'x'}, 'QST-02': {'answer': 'no'}, 'QST-03': {'answer': 'unknown'}})}
         self.assertEqual((ch['QST-01']['result'], ch['QST-01']['evidence_type']), ('passed', 'customer_stated'))
         self.assertEqual(ch['QST-02']['result'], 'gap')
-        self.assertEqual(ch['QST-03']['result'], 'not_assessed')
+        self.assertEqual(ch['QST-03']['result'], 'not_applicable')       # joiners/movers/leavers are out of scope
         self.assertEqual(ch['QST-04']['result'], 'not_assessed')          # unanswered is not a pass
-        self.assertTrue(all(x['evidence_type'] == 'customer_stated' for k, x in ch.items() if k.startswith('QST')))
+        self.assertTrue(all(x['evidence_type'] == 'customer_stated' for k, x in ch.items() if k.startswith('QST') and k != 'QST-03'))
 
     def test_record_statement_validates_and_reevaluates(self):
         c = st.create('Stmt Co', 'x')
@@ -407,7 +407,7 @@ class Service(unittest.TestCase):
         by = {c['control_id']: c for c in st.get_run(cid, rid)['checks']}
         self.assertEqual(by['COP-02']['result'], 'gap')           # Copilot licences purchased, none assigned
         self.assertEqual(by['GOV-01']['result'], 'gap')           # no access packages
-        self.assertEqual(by['GOV-02']['result'], 'gap')           # only a leaver workflow
+        self.assertEqual(by['GOV-02']['result'], 'not_applicable')  # lifecycle (joiners, movers, leavers) is out of scope
         self.assertEqual(by['OBS-04']['result'], 'gap')           # old open high incident
         self.assertEqual(by['OBS-05']['result'], 'not_applicable')
         self.assertEqual(by['DSC-05']['result'], 'gap')
@@ -689,3 +689,21 @@ class DefenderAndScoreTests(unittest.TestCase):
             self.assertIn(cid, cat.BY_ID)
             self.assertTrue(cat.BY_ID[cid]['scopes'] or cid == 'MDC-01' or True)
         self.assertIn('AttackSimulation.Read.All', cat.required_scopes())
+
+
+class ScopeAndScoreTests(unittest.TestCase):
+    def test_lifecycle_controls_are_out_of_scope_not_gaps(self):
+        import m365_rules as R
+        ch = {x['control_id']: x for x in R.evaluate({})}
+        for i in ('GOV-02', 'QST-03'):
+            self.assertEqual(ch[i]['result'], 'not_applicable')
+            self.assertEqual(ch[i]['reason'], 'out_of_scope')
+            self.assertIn('joiners, movers and leavers', ch[i]['observed'])
+
+    def test_secure_score_expectation_statement(self):
+        import m365_rules as R
+        c = {x['control_id']: x for x in R.evaluate({}, answers={'QST-14': {'answer': 'yes', 'note': 'Now 54, target 70, data protection actions', 'at': 'x'}})}
+        self.assertEqual(c['QST-14']['result'], 'passed')
+        self.assertEqual(c['QST-14']['evidence_type'], 'customer_stated')
+        self.assertIn('target 70', c['QST-14']['observed'])
+        self.assertEqual({x['control_id']: x for x in R.evaluate({})}['QST-14']['result'], 'not_assessed')
