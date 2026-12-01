@@ -139,3 +139,34 @@ class ResourceListTests(unittest.TestCase):
         self.assertEqual(wb.sheetnames[:2], ['Summary', 'Resources'])
         self.assertEqual(wb['Resources']['I2'].value, 'Standard_D2s_v5')
         self.assertIn(b'Standard_D2s_v5', waf_inventory.build_csv(iv))
+
+
+class InventoryDeepDiveTests(unittest.TestCase):
+    def _iv(self):
+        import waf_inventory
+        inv = [{'id': '/subscriptions/s1/vm1', 'name': 'vm1', 'type': 'Microsoft.Compute/virtualMachines', 'location': 'uaenorth', 'subscriptionId': 's1', 'resourceGroup': 'rg1', 'tags': {'a': 'b'},
+                'properties': {'hardwareProfile': {'vmSize': 'Standard_D2s_v5'}, 'storageProfile': {'osDisk': {'osType': 'Windows', 'managedDisk': {'storageAccountType': 'Premium_LRS'}}, 'dataDisks': [{}]}, 'licenseType': 'Windows_Server'}},
+               {'id': '/subscriptions/s2/st1', 'name': 'st1', 'type': 'Microsoft.Storage/storageAccounts', 'location': 'uaenorth', 'subscriptionId': 's2', 'resourceGroup': 'rg2', 'kind': 'StorageV2', 'sku': {'name': 'Standard_GRS'},
+                'properties': {'minimumTlsVersion': 'TLS1_0', 'allowBlobPublicAccess': True}}]
+        iv = waf_inventory.build(inv, {'cost': {}})
+        iv['sub_names'] = {'s1': 'Prod', 's2': 'Dev'}
+        return iv
+
+    def test_deep_properties_and_workbook_layout(self):
+        import io
+        import waf_invreport
+        from openpyxl import load_workbook
+        iv = self._iv()
+        vm = [x for x in iv['rows'] if x['name'] == 'vm1'][0]
+        self.assertEqual(vm['deep']['OS disk SKU'], 'Premium_LRS')
+        self.assertEqual(vm['deep']['Data disks'], '1')
+        wb = load_workbook(io.BytesIO(waf_invreport.build_xlsx(iv, 'Acme', 'r1')))
+        self.assertIn('Prod', wb.sheetnames)
+        self.assertIn('Dev', wb.sheetnames)
+        self.assertTrue(any(n.startswith('Svc ') for n in wb.sheetnames))
+        hdr = [c.value for c in wb['Svc Storage account'][1]]
+        self.assertIn('Minimum TLS', hdr)
+
+    def test_pdf_builds(self):
+        import waf_invreport
+        self.assertTrue(waf_invreport.build_pdf(self._iv(), 'Acme').startswith(b'%PDF'))

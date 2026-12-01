@@ -67,6 +67,79 @@ def _detail(r, t):
     return ''
 
 
+def _s(v):
+    if v is None or v == '' or v == []:
+        return ''
+    if isinstance(v, bool):
+        return 'Yes' if v else 'No'
+    if isinstance(v, (list, tuple)):
+        return ', '.join(str(x) for x in v[:8]) + (' ...' if len(v) > 8 else '')
+    return str(v)
+
+
+def deep(r, t):
+    """Service details beyond the SKU: the settings a reviewer asks about for each service type. Empty values are dropped."""
+    p = r.get('properties') or {}
+    g = lambda path: _g(p, path)
+    d = {}
+    if t == 'microsoft.compute/virtualmachines':
+        d = {'OS': g('storageProfile.osDisk.osType'), 'Image': ' / '.join(x for x in (g('storageProfile.imageReference.publisher'), g('storageProfile.imageReference.offer'), g('storageProfile.imageReference.sku')) if x),
+             'Size': g('hardwareProfile.vmSize'), 'Licence': g('licenseType'), 'Power state': _low(g('extended.instanceView.powerState.code')).replace('powerstate/', ''), 'OS disk SKU': g('storageProfile.osDisk.managedDisk.storageAccountType'),
+             'OS disk GB': g('storageProfile.osDisk.diskSizeGB'), 'Data disks': len(g('storageProfile.dataDisks') or []), 'NICs': len(g('networkProfile.networkInterfaces') or []), 'Encryption at host': g('securityProfile.encryptionAtHost'),
+             'Security type': g('securityProfile.securityType'), 'Availability set': (g('availabilitySet.id') or '').split('/')[-1], 'Boot diagnostics': g('diagnosticsProfile.bootDiagnostics.enabled')}
+    elif t == 'microsoft.compute/disks':
+        d = {'Size GB': g('diskSizeGB'), 'State': g('diskState'), 'Attached to': (r.get('managedBy') or '').split('/')[-1] or 'not attached', 'Performance tier': g('tier'), 'IOPS': g('diskIOPSReadWrite'), 'MB/s': g('diskMBpsReadWrite'),
+             'Encryption': g('encryption.type'), 'OS type': g('osType'), 'Network access': g('networkAccessPolicy'), 'Bursting': g('burstingEnabled')}
+    elif t == 'microsoft.storage/storageaccounts':
+        d = {'Kind': r.get('kind'), 'Access tier': g('accessTier'), 'HTTPS only': g('supportsHttpsTrafficOnly'), 'Minimum TLS': g('minimumTlsVersion'), 'Public blob access': g('allowBlobPublicAccess'), 'Shared key access': g('allowSharedKeyAccess'),
+             'Network default action': g('networkAcls.defaultAction'), 'Hierarchical namespace': g('isHnsEnabled'), 'SFTP': g('isSftpEnabled'), 'Public network access': g('publicNetworkAccess'), 'Private endpoints': len(g('privateEndpointConnections') or [])}
+    elif t == 'microsoft.sql/servers/databases':
+        mb = g('maxSizeBytes')
+        d = {'Tier': _g(r, 'sku.tier'), 'Family': _g(r, 'sku.family'), 'Capacity (vCores/DTU)': _g(r, 'sku.capacity'), 'Max size GB': round(mb / 1e9) if isinstance(mb, (int, float)) else '', 'Zone redundant': g('zoneRedundant'),
+             'Backup redundancy': g('currentBackupStorageRedundancy'), 'Licence': g('licenseType'), 'Read scale': g('readScale'), 'Elastic pool': (g('elasticPoolId') or '').split('/')[-1], 'Status': g('status')}
+    elif t == 'microsoft.sql/servers':
+        d = {'Version': g('version'), 'Public network access': g('publicNetworkAccess'), 'Minimum TLS': g('minimalTlsVersion'), 'Entra-only authentication': g('administrators.azureADOnlyAuthentication'), 'Private endpoints': len(g('privateEndpointConnections') or [])}
+    elif t == 'microsoft.web/serverfarms':
+        d = {'OS': 'Linux' if p.get('reserved') else 'Windows', 'Workers': _g(r, 'sku.capacity'), 'Apps on plan': g('numberOfSites'), 'Zone redundant': g('zoneRedundant'), 'Max workers': g('maximumElasticWorkerCount'), 'Status': g('status')}
+    elif t == 'microsoft.web/sites':
+        d = {'Kind': r.get('kind'), 'State': g('state'), 'HTTPS only': g('httpsOnly'), 'Host name': g('defaultHostName'), 'Plan': (g('serverFarmId') or '').split('/')[-1], 'Public network access': g('publicNetworkAccess'),
+             'Client certificates': g('clientCertEnabled'), 'Virtual network integration': (g('virtualNetworkSubnetId') or '').split('/')[-1]}
+    elif t == 'microsoft.network/publicipaddresses':
+        d = {'SKU': _g(r, 'sku.name'), 'Allocation': g('publicIPAllocationMethod'), 'Version': g('publicIPAddressVersion'), 'Address': g('ipAddress'), 'Attached to': ((g('ipConfiguration.id') or '').split('/providers/')[-1])[:80] or 'not attached', 'DDoS protection': g('ddosSettings.protectionMode')}
+    elif t == 'microsoft.network/loadbalancers':
+        d = {'SKU': _g(r, 'sku.name'), 'Frontends': len(g('frontendIPConfigurations') or []), 'Rules': len(g('loadBalancingRules') or []), 'Backend pools': len(g('backendAddressPools') or []), 'Probes': len(g('probes') or []), 'NAT rules': len(g('inboundNatRules') or [])}
+    elif t == 'microsoft.network/applicationgateways':
+        d = {'SKU': g('sku.name'), 'Tier': g('sku.tier'), 'Capacity': g('sku.capacity'), 'Autoscale max': g('autoscaleConfiguration.maxCapacity'), 'WAF enabled': g('webApplicationFirewallConfiguration.enabled'), 'WAF mode': g('webApplicationFirewallConfiguration.firewallMode'),
+             'WAF policy': (g('firewallPolicy.id') or '').split('/')[-1], 'Listeners': len(g('httpListeners') or []), 'Backend pools': len(g('backendAddressPools') or []), 'HTTP/2': g('enableHttp2')}
+    elif t == 'microsoft.network/azurefirewalls':
+        d = {'Tier': g('sku.tier'), 'Policy': (g('firewallPolicy.id') or '').split('/')[-1], 'Threat intel mode': g('threatIntelMode'), 'Public IPs': len(g('ipConfigurations') or [])}
+    elif t == 'microsoft.network/virtualnetworks':
+        d = {'Address space': g('addressSpace.addressPrefixes'), 'Subnets': len(g('subnets') or []), 'Peerings': len(g('virtualNetworkPeerings') or []), 'DNS servers': g('dhcpOptions.dnsServers') or 'Azure default', 'DDoS protection': g('enableDdosProtection')}
+    elif t == 'microsoft.network/networksecuritygroups':
+        d = {'Custom rules': len(g('securityRules') or []), 'Attached subnets': len(g('subnets') or []), 'Attached NICs': len(g('networkInterfaces') or [])}
+    elif t == 'microsoft.network/virtualnetworkgateways':
+        d = {'Gateway type': g('gatewayType'), 'VPN type': g('vpnType'), 'SKU': g('sku.name'), 'Active-active': g('activeActive'), 'BGP': g('enableBgp')}
+    elif t == 'microsoft.containerservice/managedclusters':
+        d = {'Kubernetes version': g('kubernetesVersion'), 'Tier': _g(r, 'sku.tier'), 'Network plugin': g('networkProfile.networkPlugin'), 'Private cluster': g('apiServerAccessProfile.enablePrivateCluster'), 'Entra integration': g('aadProfile.managed'),
+             'Local accounts disabled': g('disableLocalAccounts'), 'Node pools': '; '.join(f"{q.get('name')}: {q.get('count')} x {q.get('vmSize')}" for q in (g('agentPoolProfiles') or [])[:8])}
+    elif t == 'microsoft.keyvault/vaults':
+        d = {'SKU': g('sku.name'), 'Soft delete': g('enableSoftDelete'), 'Purge protection': g('enablePurgeProtection'), 'RBAC authorisation': g('enableRbacAuthorization'), 'Public network access': g('publicNetworkAccess'), 'Network default action': g('networkAcls.defaultAction')}
+    elif t == 'microsoft.documentdb/databaseaccounts':
+        d = {'Kind': r.get('kind'), 'Consistency': g('consistencyPolicy.defaultConsistencyLevel'), 'Regions': [x.get('locationName') for x in g('locations') or []], 'Multi-region writes': g('enableMultipleWriteLocations'), 'Automatic failover': g('enableAutomaticFailover'),
+             'Backup': g('backupPolicy.type'), 'Public network access': g('publicNetworkAccess')}
+    elif t == 'microsoft.recoveryservices/vaults':
+        d = {'SKU': _g(r, 'sku.name'), 'Public network access': g('publicNetworkAccess')}
+    elif t == 'microsoft.operationalinsights/workspaces':
+        d = {'SKU': g('sku.name'), 'Retention days': g('retentionInDays'), 'Daily cap GB': g('workspaceCapping.dailyQuotaGb')}
+    elif t == 'microsoft.compute/virtualmachinescalesets':
+        d = {'Instances': _g(r, 'sku.capacity'), 'Size': _g(r, 'sku.name'), 'Orchestration': g('orchestrationMode'), 'Upgrade policy': g('upgradePolicy.mode'), 'Overprovision': g('overprovision')}
+    out = {k: _s(v) for k, v in d.items() if _s(v) != ''}
+    for k, v in (('Provisioning state', g('provisioningState')), ('Identity', _g(r, 'identity.type')), ('Marketplace plan', ' / '.join(x for x in (_g(r, 'plan.publisher'), _g(r, 'plan.product')) if x)), ('Tags', len(r.get('tags') or {}) or '')):
+        if _s(v) != '':
+            out[k] = _s(v)
+    return out
+
+
 def rows(inv, cost):
     out = []
     for r in inv[:MAX_ROWS]:
@@ -75,7 +148,7 @@ def rows(inv, cost):
         out.append({'subscription': r.get('subscriptionId', ''), 'rg': r.get('resourceGroup', ''), 'name': r.get('name', ''), 'type': r.get('type', ''), 'kind_label': short_type(t),
                     'kind': r.get('kind') or '', 'location': r.get('location', ''), 'zones': ','.join(str(z) for z in (r.get('zones') or [])),
                     'sku': n or (_g(r, 'properties.hardwareProfile.vmSize') or ''), 'tier': tier, 'capacity': cap if cap is not None else '', 'family': fam, 'size': size,
-                    'detail': _detail(r, t), 'cost_30d': round(cost.get(_low(r.get('id')), 0.0), 2), 'id': r.get('id', '')})
+                    'detail': _detail(r, t), 'deep': deep(r, t), 'tags': len(r.get('tags') or {}), 'cost_30d': round(cost.get(_low(r.get('id')), 0.0), 2), 'id': r.get('id', '')})
     out.sort(key=lambda x: (x['subscription'], x['kind_label'], x['name'].lower()))
     return out
 

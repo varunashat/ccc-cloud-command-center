@@ -109,6 +109,12 @@ def run(rid, user, tenant, subs, customer, modules=None, target='', fgt=''):
                 logging.warning('waf migration plan failed: %s', traceback.format_exc()[-500:])
                 res['migration'] = {'error': 'The migration plan could not be built from this run.'}
         try:
+            if (res.get('inventory') or {}).get('rows'):
+                from discovery.azure_discovery import list_subscriptions
+                res['inventory']['sub_names'] = {x['id']: x['name'] for x in list_subscriptions(call, tenant) if x.get('id')}
+        except Exception:
+            logging.warning('subscription names not read', exc_info=True)
+        try:
             import ai_assist
             progress('Writing the executive summary…')
             res['executive_summary'] = narrative(res, ai_assist.chat)
@@ -641,7 +647,7 @@ def install(handler_cls):
     if getattr(handler_cls, '_waf_installed', False):
         return
     real_get, real_post = handler_cls.do_GET, handler_cls.do_POST
-    G = ('/ai/waf/diag', '/waf-assessment', '/ai/waf/tenants', '/ai/waf/subs', '/ai/waf/state', '/ai/waf/result', '/ai/waf/history', '/ai/waf/pdf', '/ai/waf/xlsx', '/ai/waf/topology', '/ai/waf/boq', '/ai/waf/pptx', '/ai/waf/proposal', '/ai/waf/migration', '/ai/waf/resources')
+    G = ('/ai/waf/diag', '/waf-assessment', '/ai/waf/tenants', '/ai/waf/subs', '/ai/waf/state', '/ai/waf/result', '/ai/waf/history', '/ai/waf/pdf', '/ai/waf/xlsx', '/ai/waf/topology', '/ai/waf/boq', '/ai/waf/pptx', '/ai/waf/proposal', '/ai/waf/migration', '/ai/waf/resources', '/ai/waf/inventory')
 
     def do_GET(self):
         path, _, qs = self.path.partition('?')
@@ -726,7 +732,16 @@ def install(handler_cls):
                     return self.send(404, {'error': 'No network topology in this assessment.'})
                 svg = waf_topology.svg(waf_topology.target_shapes() if a('target') else waf_topology.shapes(tp))
                 return self.send_raw(200, svg.encode(), 'image/svg+xml', 'no-store')
-            if path == '/ai/waf/resources':
+            if path == '/ai/waf/inventory':
+                import waf_invreport
+                iv = (rec.get('result') or {}).get('inventory')
+                if not iv or not iv.get('rows'):
+                    return self.send(404, {'error': 'This assessment has no resource inventory.'})
+                if a('fmt') == 'pdf':
+                    data, ctype, name = waf_invreport.build_pdf(iv, rec.get('customer') or ''), 'application/pdf', f'Azure_resource_inventory_{rid}.pdf'
+                else:
+                    data, ctype, name = waf_invreport.build_xlsx(iv, rec.get('customer') or '', rid), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', f'Azure_resource_inventory_{rid}.xlsx'
+            elif path == '/ai/waf/resources':
                 import waf_inventory
                 iv = (rec.get('result') or {}).get('inventory')
                 if not iv or not iv.get('rows'):

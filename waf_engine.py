@@ -27,10 +27,11 @@ MODULES = {
     'backup': 'Backup, DR & Resilience',
     'perfops': 'Performance & Operations',
     'migrate': 'Subscription Migration Planner',
+    'inventory': 'Resource Inventory & SKUs',
 }
 # which evidence each module needs (inventory is always read)
 MODULE_SOURCES = {'finops': {'cost', 'advisor', 'metrics', 'vmsizes'}, 'infra': {'policy', 'mgmt'}, 'security': {'defender', 'plans', 'advisor', 'rbac', 'entra'}, 'waf': set(),
-                  'modern': {'metrics', 'vmsizes'}, 'backup': {'backup', 'advisor'}, 'perfops': {'metrics', 'vmsizes', 'advisor'}, 'migrate': {'rbac', 'policy', 'backup', 'plans'}}
+                  'modern': {'metrics', 'vmsizes'}, 'backup': {'backup', 'advisor'}, 'perfops': {'metrics', 'vmsizes', 'advisor'}, 'migrate': {'rbac', 'policy', 'backup', 'plans'}, 'inventory': set()}
 SOURCE_LABEL = {'entra': 'Microsoft Entra ID (Microsoft Graph)', 'inventory': 'Resource Graph inventory', 'advisor': 'Azure Advisor', 'defender': 'Defender for Cloud assessments', 'plans': 'Defender plans', 'backup': 'Azure Backup coverage',
                 'policy': 'Azure Policy assignments', 'rbac': 'Azure RBAC role assignments', 'mgmt': 'Management groups', 'cost': 'Cost Management (30 days)', 'vmsizes': 'VM size catalogue', 'metrics': 'Azure Monitor metrics (30 days)'}
 ROLE_NEEDED = {'entra': 'Global Reader (or Security Reader + Reports Reader) in Microsoft Entra ID', 'inventory': 'Reader', 'advisor': 'Reader', 'defender': 'Security Reader', 'plans': 'Security Reader', 'backup': 'Reader', 'policy': 'Reader', 'rbac': 'Reader',
