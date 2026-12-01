@@ -54,6 +54,11 @@ ENDPOINTS = {
     'lifecycle': dict(path='/v1.0/identityGovernance/lifecycleWorkflows/workflows', scopes=['LifecycleWorkflows-Workflow.ReadBasic.All'], roles=['Global Reader', 'Lifecycle Workflows Administrator'], consent=True, licence='Entra ID Governance', verified=True, doc=LEARN + 'identitygovernance-lifecycleworkflowscontainer-list-workflows'),
     'agreements': dict(path='/v1.0/identityGovernance/termsOfUse/agreements', scopes=['Agreement.Read.All'], roles=['Security Reader', 'Global Reader'], consent=True, licence='Entra ID P1', verified=False, doc=LEARN + 'termsofusecontainer-list-agreements'),
     'ediscovery': dict(path='/v1.0/security/cases/ediscoveryCases', scopes=['eDiscovery.Read.All'], roles=['eDiscovery Administrator', 'Compliance Administrator (Global Reader and Security Reader are not listed on the API page and may be denied)'], consent=True, licence='Purview eDiscovery', verified=True, doc=LEARN + 'security-casesroot-list-ediscoverycases'),
+    'attack_sim': dict(path='/v1.0/security/attackSimulation/simulations', scopes=['AttackSimulation.Read.All'], roles=['Security Reader', 'Global Reader (confirm in the pilot)'], consent=True, licence='Defender for Office 365 Plan 2', verified=False, doc=LEARN + 'attacksimulationroot-list-simulations'),
+    'retention_labels': dict(path='/v1.0/security/labels/retentionLabels', scopes=['RecordsManagement.Read.All'], roles=['Records Management / Compliance roles (confirm in the pilot)'], consent=True, licence='Microsoft Purview (E3/E5 compliance)', verified=False, doc=LEARN + 'security-labelsroot-list-retentionlabels'),
+    'sens_labels': dict(path='/v1.0/security/dataSecurityAndGovernance/sensitivityLabels', scopes=['SensitivityLabel.Read.All'], roles=['Compliance roles (confirm in the pilot)'], consent=True, licence='Microsoft Purview Information Protection', verified=False, doc=LEARN + 'security-datasecurityandgovernance-list-sensitivitylabels'),
+    'app_protection': dict(path='/v1.0/deviceAppManagement/iosManagedAppProtections and androidManagedAppProtections', scopes=['DeviceManagementApps.Read.All'], roles=['Intune Administrator read-only / Global Reader'], consent=True, licence='Intune', verified=False, doc=LEARN + 'intune-mam-iosmanagedappprotection-list'),
+    'copilot_usage': dict(path="/v1.0/copilot/reports/getMicrosoft365CopilotUsageUserDetail(period='D30')", scopes=['Reports.Read.All'], roles=['Reports Reader', 'Global Reader'], consent=True, licence='Microsoft 365 Copilot', verified=False, doc=LEARN + 'reportroot-getmicrosoft365copilotusageuserdetail'),
     'dns': dict(path='DNS-over-HTTPS TXT lookup of each verified domain (public data, no tenant access)', scopes=[], roles=[], consent=False, licence='None', verified=True, doc='https://learn.microsoft.com/en-us/defender-office-365/email-authentication-about'),
 }
 
@@ -250,6 +255,33 @@ for _c_ in CONTROLS:
     _c_['effort_days'] = _m[1] if _m else ''
     _c_['user_impact'] = _m[2] if _m else ''
     _c_['rollback'] = _m[3] if _m else ''
+
+_EXP = {'DSC-01': 'Sensitivity labels exist and are active (publication to users and application to content cannot be read with Graph and are not claimed)',
+        'DSC-03': 'Retention labels exist (location-based retention policies and records settings cannot be read with Graph and are not claimed)',
+        'COP-08': 'Active use of Copilot is measured against licences held'}
+_UP = {'DEV-06': ('app_protection', 'app_protection', 'partial'), 'GOV-04': ('attack_sim', 'attack_sim', 'implemented'), 'DSC-03': ('retention_labels', 'retention_labels', 'partial'),
+       'DSC-01': ('sens_labels', 'sens_labels', 'partial'), 'COP-08': ('copilot_usage', 'copilot_usage', 'partial')}
+for _c_ in CONTROLS:
+    if _c_['id'] in _UP:
+        _k, _r, _st = _UP[_c_['id']]
+        _e = ENDPOINTS[_k]
+        _c_.update({'endpoint': _e['path'], 'scopes': _e['scopes'], 'roles': _e['roles'], 'admin_consent': _e['consent'], 'licence': _e['licence'], 'verified': False, 'doc': _e['doc'], 'collector': _k, 'rule': _r, 'status': _st,
+                    'expected': _EXP.get(_c_['id'], _c_['expected']),
+                    'limitations': (_c_['limitations'] + ' ' if _c_['limitations'] else '') + 'Read from Microsoft Graph. If the endpoint or permission is not available for the tenant, the control is shown as not assessed, never as a pass.'})
+CONTROLS += [
+    _c('OBS-06', 'L', 'Microsoft Secure Score: current score and trend', 'The current Secure Score is known and not falling', 'securescore', 'implemented', 'ss_overall', guidance=SS, sev='Medium', collector='securescore',
+       limits='Shows Microsoft\'s own score and the last 30 days. It is kept separate from this assessment and is not combined into any composite score.', fallback='Defender portal: Exposure management > Secure score.'),
+    _c('MDC-01', 'L', 'Defender for Cloud Apps: alerts and Secure Score actions', 'Defender for Cloud Apps is in use and its recommended Secure Score actions are completed', 'alerts', 'partial', 'mdca_signals', guidance=SS, sev='Medium', collector='alerts',
+       limits='Graph shows alerts raised by Defender for Cloud Apps and its Secure Score actions only. Its policies, connected apps, Cloud Discovery and session controls are not readable with Graph and need the Defender for Cloud Apps API or a portal export.',
+       fallback='Defender portal: Cloud apps > Policies, App connectors, Cloud Discovery; export.'),
+]
+for _c_ in CONTROLS:
+    if _c_['id'] in ('OBS-06', 'MDC-01'):
+        _m = _meta.META.get(_c_['id'])
+        _c_['frameworks'] = [{'framework': f, 'area': a} for f, a in (_m[0] if _m else [])]
+        _c_['effort_days'] = _m[1] if _m else ''
+        _c_['user_impact'] = _m[2] if _m else ''
+        _c_['rollback'] = _m[3] if _m else ''
 CONTROLS.sort(key=lambda c: (c['domain'], c['id']))
 BY_ID = {c['id']: c for c in CONTROLS}
 

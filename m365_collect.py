@@ -1,6 +1,7 @@
 """Real read-only collectors for the Microsoft 365 assessment. Each returns a fact record:
 {status: ok | partial | denied | unavailable | error, data, collected_at, endpoint, http, error, truncated, window}.
 A collector that did not return ok is never treated as a clean result; the rules report it as NOT ASSESSED with the reason."""
+import json
 import m365_catalog as cat
 from m365_graph import Cancelled, Graph, GraphError, now
 
@@ -154,9 +155,10 @@ def c_skus(g):
 
 
 def c_securescore(g):
-    d = g.get('/v1.0/security/secureScores?$top=1')
+    d = g.get('/v1.0/security/secureScores?$top=30')
+    hist = [{'date': (x.get('createdDateTime') or '')[:10], 'current': x.get('currentScore'), 'max': x.get('maxScore')} for x in d.get('value') or []]
     s = (d.get('value') or [{}])[0]
-    return rec('securescore', data={'current': s.get('currentScore'), 'max': s.get('maxScore'), 'date': s.get('createdDateTime'), 'licensed_users': s.get('licensedUserCount'), 'enabled_services': s.get('enabledServices') or [],
+    return rec('securescore', data={'history': hist, 'average': (s.get('averageComparativeScores') or []), 'current': s.get('currentScore'), 'max': s.get('maxScore'), 'date': s.get('createdDateTime'), 'licensed_users': s.get('licensedUserCount'), 'enabled_services': s.get('enabledServices') or [],
                                          'controls': [{'name': x.get('controlName'), 'category': x.get('controlCategory'), 'score': x.get('score'), 'state': x.get('implementationStatus') or ''} for x in (s.get('controlScores') or [])]})
 
 
@@ -283,9 +285,40 @@ def c_ediscovery(g):
     return rec('ediscovery', 'partial' if trunc else 'ok', {'items': [{'id': x.get('id'), 'name': x.get('displayName'), 'status': x.get('status'), 'created': x.get('createdDateTime'), 'modified': x.get('lastModifiedDateTime')} for x in items]}, truncated=trunc)
 
 
+def c_attack_sim(g):
+    items, trunc = g.pages('/v1.0/security/attackSimulation/simulations?$top=100', max_pages=5)
+    return rec('attack_sim', 'partial' if trunc else 'ok', {'items': [{'name': x.get('displayName'), 'status': x.get('status'), 'technique': x.get('attackTechnique'), 'created': x.get('createdDateTime'), 'launched': x.get('launchDateTime'), 'completed': x.get('completionDateTime')} for x in items]}, truncated=trunc)
+
+
+def c_retention_labels(g):
+    items, trunc = g.pages('/v1.0/security/labels/retentionLabels?$top=100', max_pages=5)
+    return rec('retention_labels', 'partial' if trunc else 'ok', {'items': [{'name': x.get('displayName'), 'days': x.get('retentionDuration', {}).get('days') if isinstance(x.get('retentionDuration'), dict) else None, 'action': x.get('actionAfterRetentionPeriod'),
+                                                                                 'trigger': x.get('retentionTrigger'), 'record': (x.get('behaviorDuringRetentionPeriod') or '')} for x in items]}, truncated=trunc)
+
+
+def c_sens_labels(g):
+    items, trunc = g.pages('/v1.0/security/dataSecurityAndGovernance/sensitivityLabels', max_pages=5)
+    return rec('sens_labels', 'partial' if trunc else 'ok', {'items': [{'name': x.get('name') or x.get('displayName'), 'active': x.get('isActive'), 'parent': bool(x.get('parent')), 'scope': x.get('contentFormats') or x.get('applicableTo') or ''} for x in items]}, truncated=trunc)
+
+
+def c_app_protection(g):
+    out = []
+    for kind, path in (('iOS', 'iosManagedAppProtections'), ('Android', 'androidManagedAppProtections')):
+        items, _ = g.pages('/v1.0/deviceAppManagement/' + path + '?$top=100', max_pages=3)
+        out += [{'platform': kind, 'name': x.get('displayName'), 'pin': bool(x.get('pinRequired')), 'encrypt': x.get('encryptAppData') if kind == 'Android' else None, 'block_backup': bool(x.get('dataBackupBlocked')),
+                 'clipboard': x.get('allowedOutboundClipboardSharingLevel'), 'managed_browser': bool(x.get('managedBrowserToOpenLinksRequired')), 'wipe_days': x.get('periodOfflineBeforeWipeIsEnforced')} for x in items]
+    return rec('app_protection', data={'items': out})
+
+
+def c_copilot_usage(g):
+    d = g.get("/v1.0/copilot/reports/getMicrosoft365CopilotUsageUserDetail(period='D30')")
+    rows = d.get('value') or []
+    return rec('copilot_usage', data={'items': [{'last_activity': x.get('lastActivityDate'), 'upn': x.get('userPrincipalName')} for x in rows[:20000]]}, window='Last 30 days')
+
+
 COLLECTORS = [('org', c_org), ('users', c_users), ('mfa', c_mfa), ('ca', c_ca), ('authz', c_authz), ('secdef', c_secdef), ('role_assign', c_role_assign), ('role_elig', c_role_elig), ('access_reviews', c_access_reviews),
               ('apps', c_apps), ('grants', c_grants), ('devices', c_devices), ('compliance', c_compliance), ('skus', c_skus), ('securescore', c_securescore), ('audit', c_audit), ('spo', c_spo), ('groups', c_groups), ('groups_inv', c_groups_inv), ('alerts', c_alerts), ('dns', c_dns),
-              ('ss_profiles', c_ss_profiles), ('incidents', c_incidents), ('mdi', c_mdi), ('ent_pkgs', c_ent_pkgs), ('lifecycle', c_lifecycle), ('agreements', c_agreements), ('ediscovery', c_ediscovery)]
+              ('ss_profiles', c_ss_profiles), ('incidents', c_incidents), ('mdi', c_mdi), ('ent_pkgs', c_ent_pkgs), ('lifecycle', c_lifecycle), ('agreements', c_agreements), ('ediscovery', c_ediscovery), ('attack_sim', c_attack_sim), ('retention_labels', c_retention_labels), ('sens_labels', c_sens_labels), ('app_protection', c_app_protection), ('copilot_usage', c_copilot_usage)]
 
 
 def run_one(key, fn, g):

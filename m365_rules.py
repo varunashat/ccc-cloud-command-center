@@ -4,7 +4,9 @@ Results: passed | gap | not_applicable | not_assessed.  Evidence types: configur
 import datetime as dt
 import m365_catalog as cat
 
-RULESET_VERSION = '2026.11.1'
+import re
+
+RULESET_VERSION = '2026.12.1'
 STALE_DAYS = 90
 GA_MIN, GA_MAX = 2, 5
 CAP = 200
@@ -496,6 +498,78 @@ def r_lic_disabled(f, ref):
     return R('passed' if not u else 'gap', f'{len(u)} disabled accounts still hold a licence.', items=u, impact='Paying for licences nobody uses.', rec='Reclaim licences from disabled accounts that are not shared mailboxes.')
 
 
+def r_ss_overall(f, ref):
+    d = (f.get('securescore') or {}).get('data') or {}
+    cur, mx = d.get('current'), d.get('max')
+    if cur is None or not mx:
+        return R('not_assessed', 'The Secure Score API returned no score.')
+    h = [x for x in d.get('history') or [] if x.get('current') is not None]
+    trend = ''
+    if len(h) > 1:
+        delta = h[0]['current'] - h[-1]['current']
+        trend = f" Change since {h[-1]['date']}: {delta:+.1f} points."
+    pct_ = round(100 * cur / mx, 1)
+    return R('passed' if len(h) < 2 or h[0]['current'] >= h[-1]['current'] else 'gap', f"Secure Score {cur:g} of {mx:g} ({pct_}%) on {(d.get('date') or '')[:10]}.{trend} Microsoft's own score; not combined with this assessment.", num=cur, den=mx,
+             items=[f"{x['date']}: {x['current']:g} of {x['max']:g}" for x in h[:30]], impact='A falling score means recommended actions are being undone or new ones appear.', rec='Review the open actions in the Defender portal, highest rank first.')
+
+
+def r_mdca_signals(f, ref):
+    al = [x for x in _items(f, 'alerts') if re.search(r'cloud ?app|mcas', str(x.get('service') or ''), re.I)]
+    prof = {x['id']: x for x in _items(f, 'ss_profiles')}
+    ids = {k for k, v in prof.items() if re.search(r'mcas|cloud ?app', str(v.get('service') or ''), re.I)}
+    sc = [c for c in ((f.get('securescore') or {}).get('data') or {}).get('controls') or [] if c['name'] in ids]
+    if not al and not sc:
+        return R('not_assessed', 'No alert from Defender for Cloud Apps and no Defender for Cloud Apps Secure Score action was returned. That does not show it is off. Its policies are not readable with Graph; use the portal export.')
+    gaps = [f"{(prof.get(c['name']) or {}).get('title') or c['name']}: {c['score']} of {(prof.get(c['name']) or {}).get('max')}" for c in sc if (prof.get(c['name']) or {}).get('max') and c['score'] is not None and c['score'] < prof[c['name']]['max']]
+    op = [x for x in al if x['status'] in ('new', 'inProgress')]
+    return R('passed' if not gaps and not op else 'gap', f'{len(al)} recent alerts from Defender for Cloud Apps ({len(op)} open). {len(sc) - len(gaps)} of {len(sc)} of its Secure Score actions are at full points.', num=len(sc) - len(gaps), den=len(sc) or None,
+             items=gaps + [f"open alert: {x['title']}" for x in op], impact='Cloud app risks and OAuth abuse go unmanaged.', rec='Complete the open actions, and export the Defender for Cloud Apps policies for review.')
+
+
+def r_app_protection(f, ref):
+    it = _items(f, 'app_protection')
+    if not it:
+        return R('gap', 'No app protection policy exists for iOS or Android. Personal devices can reach company data with no data controls.', impact='Company data can be copied to personal apps.', rec='Create app protection policies (PIN, encryption, block copy to personal apps) for iOS and Android.')
+    weak = [f"{x['platform']} {x['name']}: no PIN" for x in it if not x['pin']] + [f"{x['platform']} {x['name']}: backup allowed" for x in it if not x['block_backup']]
+    plat = {x['platform'] for x in it}
+    miss = [p for p in ('iOS', 'Android') if p not in plat]
+    return R('passed' if not weak and not miss else 'gap', f'{len(it)} app protection policies on {", ".join(sorted(plat))}. Missing platforms: {", ".join(miss) or "none"}. Weak settings: {len(weak)}. Assignment to users is not checked here.',
+             items=[f'No policy for {p}' for p in miss] + weak, impact='Personal devices are not covered.', rec='Cover both platforms and require a PIN. Confirm each policy is assigned to the right groups in Intune.')
+
+
+def r_attack_sim(f, ref):
+    it = _items(f, 'attack_sim')
+    if not it:
+        return R('gap', 'No attack simulation has been created.', impact='Staff are not trained or tested against phishing.', rec='Schedule a quarterly phishing simulation with training for those who click.')
+    done = [x for x in it if x.get('launched')]
+    last = max((x['launched'] for x in done), default='')
+    age = _age(last, ref) if last else None
+    return R('passed' if age is not None and age <= 120 else 'gap', f"{len(it)} simulations, {len(done)} launched; last launched {last[:10] or 'never'}.", items=[f"{x['name']} ({x['status']})" for x in it[:20]], impact='Training that does not run on a schedule does not change behaviour.', rec='Run simulations at least every quarter.')
+
+
+def r_retention_labels(f, ref):
+    it = _items(f, 'retention_labels')
+    return R('passed' if it else 'gap', f'{len(it)} retention labels exist. Retention policies (location based), publication and records settings are not readable with Graph.' if it else 'No retention labels exist. Retention policies that apply without labels are not visible here.',
+             items=[f"{x['name']}: {x['days']} days, then {x['action']}" for x in it], impact='Data may be kept too long or deleted too early.', rec='Define labels for the customer\'s retention obligations and confirm retention policies in Purview.')
+
+
+def r_sens_labels(f, ref):
+    it = _items(f, 'sens_labels')
+    act = [x for x in it if x.get('active') is not False]
+    return R('passed' if act else 'gap', f'{len(act)} sensitivity labels are active. Whether they are published and applied to content is not readable here.' if act else 'No sensitivity labels exist.', items=[x['name'] for x in act],
+             impact='Copilot and sharing controls cannot use labels that do not exist.', rec='Publish a small label set (public, internal, confidential, highly confidential) and turn on default labelling.')
+
+
+def r_copilot_usage(f, ref):
+    rows = _items(f, 'copilot_usage')
+    if not rows:
+        return R('not_assessed', 'The Copilot usage report returned no rows (no Copilot licences, no activity, or the report is not available).')
+    act = [x for x in rows if x.get('last_activity') and (_age(x['last_activity'], ref) or 999) <= 30]
+    lic = sum(1 for x in rows)
+    return R('passed' if lic and len(act) / lic >= 0.5 else 'gap', f'{len(act)} of {lic} Copilot users in the report were active in the last 30 days ({pct(len(act), lic)}%).', num=len(act), den=lic,
+             items=[x['upn'] for x in rows if x not in act], impact='Unused Copilot licences cost money.', rec='Reassign licences of inactive users and run adoption training.')
+
+
 RULES = {k[2:]: v for k, v in globals().items() if k.startswith('r_') and callable(v)}
 RULES.update({'group_sprawl': r_group_sprawl, 'priv_groups': r_priv_groups, 'email_dns': r_email_dns, 'alert_posture': r_alert_posture, 'baseline_protection': r_baseline, 'risk_policies': r_risk, 'tenant_settings': r_tenant, 'pim_usage': r_pim, 'app_risky_perms': r_app_risky, 'dev_encryption': r_dev_enc,
               'spo_sharing': r_spo, 'hybrid_sync': r_hybrid, 'audit_available': r_audit, 'lic_unused_security': r_lic_security})
@@ -542,6 +616,8 @@ def evaluate(facts, ref=None, tenant='', customer='', answers=None):
             deps = ['skus', 'users']
         if name == 'cop_mfa':
             deps = ['skus', 'users', 'mfa']
+        if name == 'mdca_signals':
+            deps = ['alerts', 'securescore', 'ss_profiles']
         if name == 'ss_data':
             deps = ['securescore', 'ss_profiles']
         if name == 'lic_disabled':

@@ -555,6 +555,16 @@ def ch_road(S, c):
 def ch_na(S, c):
     h1(S, c.n('na'), 'What Could Not Be Assessed', 'These controls are not passes. Each states why it was not assessed and what is needed to close it.')
     na = [x for x in c.checks if x['result'] == 'not_assessed']
+    den = [x for x in na if x.get('reason') == 'denied']
+    if den:
+        need = {}
+        for x in den:
+            for sc in x['prerequisites']:
+                need.setdefault(sc, []).append(x['control_id'])
+        S.append(Paragraph('Permissions to grant first', H2))
+        S.append(table([['Read-only permission', 'Controls it unlocks']] + [[E(k), E(', '.join(v))] for k, v in sorted(need.items())], [FW * .38, FW * .62]))
+        callout(S, 'How to close these:', 'An administrator of the customer tenant grants admin consent to the listed read-only permissions for the assessment application, then the assessment is run again. Nothing is written to the tenant. '
+                'Where the response says the tenant is not licensed or not onboarded (for example Defender for Identity), the feature is not in use and no permission will change that.', color=ORANGE, bg=colors.HexColor('#fdf3e3'))
     groups = {}
     for x in na:
         r = x.get('reason') or ''
@@ -563,9 +573,6 @@ def ch_na(S, c):
     for k, xs in groups.items():
         S.append(Paragraph(f'{k} ({len(xs)})', H2))
         S.append(table([['Control', 'Why', 'What is needed']] + [[f"<b>{E(x['control_id'])}</b> {E(x['title'])}", E(x['observed'])[:230], E(x['recommendation'])[:230]] for x in xs], [FW * .28, FW * .36, FW * .36]))
-    den = sorted({s for x in na if x.get('reason') == 'denied' for s in x['prerequisites']})
-    if den:
-        callout(S, 'Permissions to add and re-run:', E(', '.join(den)) + '. All are read-only.', color=ORANGE, bg=colors.HexColor('#fdf3e3'))
     S.append(PageBreak())
 
 

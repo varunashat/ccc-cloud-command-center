@@ -35,7 +35,7 @@ class Graph:
     def get(self, path, timeout=40):
         if not PATH_RE.match(path) or '..' in path:
             raise ValueError('Path not allowed.')
-        url = GRAPH + path
+        url = GRAPH + path.replace(' ', '%20')
         for attempt in range(self.max_retries + 1):
             if self.cancelled():
                 raise Cancelled()

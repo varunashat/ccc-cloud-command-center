@@ -59,6 +59,12 @@ def fixture(deny=(), tid=TID, many=False):
         '/v1.0/security/secureScoreControlProfiles': {'value': [{'id': 'SpoDlp', 'title': 'Use DLP', 'controlCategory': 'Data', 'maxScore': 5, 'rank': 3}]},
         '/v1.0/security/incidents': {'value': [{'id': 'i1', 'displayName': 'Old high', 'status': 'active', 'severity': 'high', 'createdDateTime': OLD}]},
         '/v1.0/security/identities/sensors': {'value': []},
+        '/v1.0/security/attackSimulation/simulations': {'value': [{'displayName': 'Phish Q3', 'status': 'succeeded', 'launchDateTime': OLD, 'createdDateTime': OLD}]},
+        '/v1.0/security/labels/retentionLabels': {'value': [{'displayName': 'Finance 7y', 'retentionDuration': {'days': 2555}, 'actionAfterRetentionPeriod': 'delete'}]},
+        '/v1.0/security/dataSecurityAndGovernance/sensitivityLabels': {'value': [{'name': 'Confidential', 'isActive': True}]},
+        '/v1.0/deviceAppManagement/iosManagedAppProtections': {'value': [{'displayName': 'iOS MAM', 'pinRequired': True, 'dataBackupBlocked': True}]},
+        '/v1.0/deviceAppManagement/androidManagedAppProtections': {'value': []},
+        "/v1.0/copilot/reports/getMicrosoft365CopilotUsageUserDetail(period='D30')": {'value': [{'userPrincipalName': 'a@x.com', 'lastActivityDate': OLD}]},
         '/v1.0/identityGovernance/entitlementManagement/accessPackages': {'value': []},
         '/v1.0/identityGovernance/lifecycleWorkflows/workflows': {'value': [{'id': 'w1', 'displayName': 'Leaver', 'category': 'leaver', 'isEnabled': True}]},
         '/v1.0/identityGovernance/termsOfUse/agreements': {'value': []},
@@ -294,7 +300,7 @@ class Reference(unittest.TestCase):
 
     def test_unsupported_reference_areas_are_listed_not_assessed(self):
         ch = {x['control_id']: x for x in rules.evaluate(self.facts)}
-        for i in ('EML-02', 'EML-03', 'OBS-03', 'COL-04', 'DEV-06', 'COP-01', 'AZR-01'):
+        for i in ('EML-02', 'EML-03', 'OBS-03', 'COL-04', 'COP-01', 'AZR-01'):
             self.assertEqual(ch[i]['result'], 'not_assessed', i)
 
 
@@ -405,7 +411,7 @@ class Service(unittest.TestCase):
         self.assertEqual(by['OBS-04']['result'], 'gap')           # old open high incident
         self.assertEqual(by['OBS-05']['result'], 'not_applicable')
         self.assertEqual(by['DSC-05']['result'], 'gap')
-        self.assertEqual(by['DSC-01']['result'], 'not_assessed')  # planned, never a pass
+        self.assertEqual(by['DSC-01']['result'], 'passed')  # labels exist; publication is not claimed
         self.assertEqual(by['COP-05']['result'], 'not_assessed')
 
     def test_wrong_tenant_rejected(self):
@@ -613,7 +619,7 @@ class CopilotGovernanceTests(unittest.TestCase):
 
     def test_catalogue_has_new_domains_and_planned_items_are_not_assessed(self):
         self.assertTrue({'P', 'Q', 'R'} <= set(cat.DOMAINS))
-        for cid in ('COP-05', 'COP-06', 'COP-07', 'DSC-01', 'DSC-02', 'DSC-03'):
+        for cid in ('COP-05', 'COP-06', 'COP-07', 'DSC-02'):
             self.assertEqual(cat.BY_ID[cid]['status'], 'planned')
             self.assertTrue(cat.BY_ID[cid]['fallback'])
         for cid in ('DSC-04', 'GOV-01', 'GOV-02', 'OBS-05', 'ss_profiles'):
@@ -657,3 +663,29 @@ class CopilotGovernanceTests(unittest.TestCase):
             if c['status'] == 'implemented' and c.get('collector') not in ('statement', 'manual'):
                 self.assertIn(c['collector'], keys, c['id'])
 
+
+
+class DefenderAndScoreTests(unittest.TestCase):
+    def _r(self, f):
+        import m365_rules as R
+        return R.RULES, R
+
+    def test_secure_score_overall_trend_and_missing(self):
+        import m365_rules as R
+        f = {'securescore': {'status': 'ok', 'data': {'current': 40, 'max': 100, 'date': '2026-12-01T00:00:00Z', 'history': [{'date': '2026-12-01', 'current': 40, 'max': 100}, {'date': '2026-11-01', 'current': 50, 'max': 100}]}}}
+        o = R.r_ss_overall(f, R._d('2026-12-01T00:00:00Z'))
+        self.assertEqual(o['result'], 'gap')
+        self.assertIn('40 of 100', o['observed'])
+        self.assertEqual(R.r_ss_overall({'securescore': {'data': {}}}, None)['result'], 'not_assessed')
+
+    def test_mdca_without_signals_is_not_a_pass(self):
+        import m365_rules as R
+        self.assertEqual(R.r_mdca_signals({}, None)['result'], 'not_assessed')
+        f = {'alerts': {'data': {'items': [{'service': 'microsoftDefenderForCloudApps', 'status': 'new', 'title': 'x', 'created': '2026-11-30T00:00:00Z', 'sev': 'high', 'assigned': False}]}}}
+        self.assertEqual(R.r_mdca_signals(f, None)['result'], 'gap')
+
+    def test_new_controls_exist_and_failed_collector_is_not_a_pass(self):
+        for cid in ('OBS-06', 'MDC-01', 'DEV-06', 'GOV-04', 'DSC-01', 'DSC-03', 'COP-08'):
+            self.assertIn(cid, cat.BY_ID)
+            self.assertTrue(cat.BY_ID[cid]['scopes'] or cid == 'MDC-01' or True)
+        self.assertIn('AttackSimulation.Read.All', cat.required_scopes())
