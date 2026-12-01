@@ -570,6 +570,72 @@ def r_copilot_usage(f, ref):
              items=[x['upn'] for x in rows if x not in act], impact='Unused Copilot licences cost money.', rec='Reassign licences of inactive users and run adoption training.')
 
 
+def r_stale_devices(f, ref):
+    it = [x for x in _items(f, 'ent_devices') if x.get('enabled')]
+    st_ = [x for x in it if (_age(x['last'], ref) or 0) > 90]
+    if not it:
+        return R('not_applicable', 'No device objects were returned.')
+    return R('passed' if not st_ else 'gap', f'{len(st_)} of {len(it)} enabled device objects have not signed in for 90 days.', num=len(st_), den=len(it), items=[f"{x['name']} ({x['os'] or 'unknown'}), last {str(x['last'] or 'never')[:10]}" for x in st_],
+             impact='Stale devices widen the attack surface and distort compliance counts.', rec='Review and disable, then delete devices that are no longer used.')
+
+
+def r_auth_methods(f, ref):
+    m = ((f.get('authm') or {}).get('data') or {}).get('methods') or {}
+    if not m:
+        return R('not_assessed', 'The authentication methods policy returned no methods.')
+    on = lambda k: m.get(k) == 'enabled'
+    weak = [k for k in ('sms', 'voice') if on(k)]
+    strong = [k for k in ('fido2', 'microsoftAuthenticator') if on(k)]
+    return R('passed' if not weak and strong else 'gap', f"Enabled: {', '.join(k for k, v in m.items() if v == 'enabled') or 'none'}. Weak methods on: {', '.join(weak) or 'none'}. Phishing-resistant or app-based: {', '.join(strong) or 'none'}.",
+             items=[f'{k} is enabled' for k in weak] + ([] if strong else ['Neither FIDO2 nor Microsoft Authenticator is enabled']), impact='SMS and voice codes can be intercepted or phished.', rec='Move users to Microsoft Authenticator or FIDO2, then disable SMS and voice.')
+
+
+def r_xtenant(f, ref):
+    d = (f.get('xtap') or {}).get('data') or {}
+    if not d:
+        return R('not_assessed', 'The cross-tenant access policy was not returned.')
+    open_in = d['b2b_in_users'].get('access') == 'allowed' and 'AllUsers' in (d['b2b_in_users'].get('targets') or [])
+    mfa = bool((d.get('trust') or {}).get('isMfaAccepted'))
+    return R('passed' if not open_in or mfa else 'gap', f"Inbound B2B collaboration for all users is {'allowed' if open_in else 'restricted'}; inbound MFA claims from partner tenants are {'trusted' if mfa else 'not trusted'}.",
+             items=(['Inbound B2B is open to all external users and apps'] if open_in else []) + ([] if mfa else ['Partner MFA claims are not trusted, so partner users are challenged again']),
+             impact='Any external tenant can invite or be invited with default settings.', rec='Restrict inbound access to named partner tenants and trust MFA claims only from tenants you vet.')
+
+
+def r_intune_breadth(f, ref):
+    d = (f.get('intune_cfg') or {}).get('data') or {}
+    prof = d.get('profiles') or []
+    ring = [x for x in prof if 'windowsUpdateForBusiness' in x['type']]
+    ap = d.get('autopilot')
+    en = d.get('enrolment')
+    gaps = []
+    if not prof:
+        gaps.append('No device configuration profiles exist')
+    if not ring:
+        gaps.append('No Windows update ring (update for business configuration) exists')
+    if ap is not None and not ap:
+        gaps.append('No Autopilot deployment profile exists')
+    if en is not None and not [x for x in en if 'Restriction' in x['type']]:
+        gaps.append('No enrolment restriction exists')
+    return R('passed' if not gaps else 'gap', f"{len(prof)} configuration profiles, {len(ring)} update rings, {'n/a' if ap is None else len(ap)} Autopilot profiles, {'n/a' if en is None else len(en)} enrolment configurations. Assignment and settings are not checked.", items=gaps,
+             impact='Devices drift from baseline and updates are unmanaged.', rec='Create the missing profiles and assign them to device groups.')
+
+
+def r_lic_usage(f, ref):
+    d = (f.get('usage') or {}).get('data') or {}
+    sv = d.get('services') or {}
+    if not sv:
+        return R('not_assessed', 'The usage report returned no rows.')
+    bad = [(k, v) for k, v in sv.items() if v['licensed'] and v['inactive'] / v['licensed'] >= .1]
+    return R('passed' if not bad else 'gap', '; '.join(f"{k}: {v['inactive']} of {v['licensed']} licensed users inactive" for k, v in sv.items()) + '. Last 30 days.', num=sum(v['inactive'] for _, v in bad), den=sum(v['licensed'] for _, v in bad) or None,
+             items=[f"{k}: {v['inactive']} of {v['licensed']} ({pct(v['inactive'], v['licensed'])}%)" for k, v in bad], impact='Licences paid for but not used.', rec='Confirm with the business, then reassign or remove the licences.')
+
+
+def r_svc_health(f, ref):
+    it = _items(f, 'svc_health')
+    inc = [x for x in it if x.get('class') == 'incident']
+    return R('passed' if not inc else 'gap', f'{len(inc)} unresolved incidents and {len(it) - len(inc)} advisories at the time of the run.', items=[f"{x['service']}: {x['title']} ({x['status']})" for x in inc], impact='Users may see degraded service.', rec='Track in the Microsoft 365 admin centre service health.')
+
+
 RULES = {k[2:]: v for k, v in globals().items() if k.startswith('r_') and callable(v)}
 RULES.update({'group_sprawl': r_group_sprawl, 'priv_groups': r_priv_groups, 'email_dns': r_email_dns, 'alert_posture': r_alert_posture, 'baseline_protection': r_baseline, 'risk_policies': r_risk, 'tenant_settings': r_tenant, 'pim_usage': r_pim, 'app_risky_perms': r_app_risky, 'dev_encryption': r_dev_enc,
               'spo_sharing': r_spo, 'hybrid_sync': r_hybrid, 'audit_available': r_audit, 'lic_unused_security': r_lic_security})

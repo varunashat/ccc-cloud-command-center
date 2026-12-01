@@ -311,14 +311,64 @@ def c_app_protection(g):
 
 
 def c_copilot_usage(g):
-    d = g.get("/v1.0/copilot/reports/getMicrosoft365CopilotUsageUserDetail(period='D30')")
+    d = g.get("/v1.0/copilot/reports/getMicrosoft365CopilotUsageUserDetail(period='D30')?$format=application/json")
     rows = d.get('value') or []
     return rec('copilot_usage', data={'items': [{'last_activity': x.get('lastActivityDate'), 'upn': x.get('userPrincipalName')} for x in rows[:20000]]}, window='Last 30 days')
 
 
+def c_ent_devices(g):
+    items, trunc = g.pages('/v1.0/devices?$select=id,displayName,accountEnabled,approximateLastSignInDateTime,operatingSystem,trustType,isManaged,isCompliant&$top=999', max_pages=20)
+    return rec('ent_devices', 'partial' if trunc else 'ok', {'items': [{'id': x.get('id'), 'name': x.get('displayName'), 'enabled': x.get('accountEnabled'), 'last': x.get('approximateLastSignInDateTime'), 'os': x.get('operatingSystem'),
+                                                                        'trust': x.get('trustType'), 'managed': x.get('isManaged')} for x in items]}, truncated=trunc)
+
+
+def c_authm(g):
+    d = g.get('/v1.0/policies/authenticationMethodsPolicy')
+    return rec('authm', data={'methods': {x.get('id'): x.get('state') for x in d.get('authenticationMethodConfigurations') or []}, 'registration_campaign': (d.get('registrationEnforcement') or {}).get('authenticationMethodsRegistrationCampaign', {}).get('state')})
+
+
+def c_xtap(g):
+    d = g.get('/v1.0/policies/crossTenantAccessPolicy/default')
+
+    def tgt(x):
+        return {'access': (x or {}).get('accessType'), 'targets': [t.get('target') for t in ((x or {}).get('targets') or [])]}
+    return rec('xtap', data={'b2b_in_users': tgt((d.get('b2bCollaborationInbound') or {}).get('usersAndGroups')), 'b2b_in_apps': tgt((d.get('b2bCollaborationInbound') or {}).get('applications')),
+                             'b2b_out_users': tgt((d.get('b2bCollaborationOutbound') or {}).get('usersAndGroups')), 'trust': d.get('inboundTrust') or {}})
+
+
+def c_intune_cfg(g):
+    cfg, _ = g.pages('/v1.0/deviceManagement/deviceConfigurations?$top=200', max_pages=3)
+    out = {'profiles': [{'name': x.get('displayName'), 'type': (x.get('@odata.type') or '').rsplit('.', 1)[-1]} for x in cfg]}
+    for key, path in (('autopilot', 'windowsAutopilotDeploymentProfiles'), ('enrolment', 'deviceEnrollmentConfigurations')):
+        try:
+            items, _ = g.pages('/v1.0/deviceManagement/' + path + '?$top=100', max_pages=2)
+            out[key] = [{'name': x.get('displayName'), 'type': (x.get('@odata.type') or '').rsplit('.', 1)[-1]} for x in items]
+        except GraphError as e:
+            if e.kind not in ('denied', 'unavailable'):
+                raise
+            out[key] = None
+    return rec('intune_cfg', data=out)
+
+
+def c_usage(g):
+    items, trunc = g.pages("/v1.0/reports/getOffice365ActiveUserDetail(period='D30')?$format=application/json", max_pages=40)
+    keys = (('Exchange', 'hasExchangeLicense', 'exchangeLastActivityDate'), ('OneDrive', 'hasOneDriveLicense', 'oneDriveLastActivityDate'), ('SharePoint', 'hasSharePointLicense', 'sharePointLastActivityDate'),
+            ('Teams', 'hasTeamsLicense', 'teamsLastActivityDate'))
+    out = {}
+    for name, has, last in keys:
+        lic = [x for x in items if x.get(has) and not x.get('isDeleted')]
+        out[name] = {'licensed': len(lic), 'inactive': sum(1 for x in lic if not x.get(last))}
+    return rec('usage', 'partial' if trunc else 'ok', {'services': out, 'users': len(items)}, truncated=trunc, window='Last 30 days')
+
+
+def c_svc_health(g):
+    items, trunc = g.pages("/v1.0/admin/serviceAnnouncement/issues?$filter=isResolved eq false&$top=100", max_pages=3)
+    return rec('svc_health', 'partial' if trunc else 'ok', {'items': [{'id': x.get('id'), 'title': x.get('title'), 'service': x.get('service'), 'class': x.get('classification'), 'status': x.get('status'), 'start': x.get('startDateTime')} for x in items]}, truncated=trunc)
+
+
 COLLECTORS = [('org', c_org), ('users', c_users), ('mfa', c_mfa), ('ca', c_ca), ('authz', c_authz), ('secdef', c_secdef), ('role_assign', c_role_assign), ('role_elig', c_role_elig), ('access_reviews', c_access_reviews),
               ('apps', c_apps), ('grants', c_grants), ('devices', c_devices), ('compliance', c_compliance), ('skus', c_skus), ('securescore', c_securescore), ('audit', c_audit), ('spo', c_spo), ('groups', c_groups), ('groups_inv', c_groups_inv), ('alerts', c_alerts), ('dns', c_dns),
-              ('ss_profiles', c_ss_profiles), ('incidents', c_incidents), ('mdi', c_mdi), ('ent_pkgs', c_ent_pkgs), ('lifecycle', c_lifecycle), ('agreements', c_agreements), ('ediscovery', c_ediscovery), ('attack_sim', c_attack_sim), ('retention_labels', c_retention_labels), ('sens_labels', c_sens_labels), ('app_protection', c_app_protection), ('copilot_usage', c_copilot_usage)]
+              ('ss_profiles', c_ss_profiles), ('incidents', c_incidents), ('mdi', c_mdi), ('ent_pkgs', c_ent_pkgs), ('lifecycle', c_lifecycle), ('agreements', c_agreements), ('ediscovery', c_ediscovery), ('attack_sim', c_attack_sim), ('retention_labels', c_retention_labels), ('sens_labels', c_sens_labels), ('app_protection', c_app_protection), ('copilot_usage', c_copilot_usage), ('ent_devices', c_ent_devices), ('authm', c_authm), ('xtap', c_xtap), ('intune_cfg', c_intune_cfg), ('usage', c_usage), ('svc_health', c_svc_health)]
 
 
 def run_one(key, fn, g):

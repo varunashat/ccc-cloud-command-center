@@ -59,6 +59,14 @@ def fixture(deny=(), tid=TID, many=False):
         '/v1.0/security/secureScoreControlProfiles': {'value': [{'id': 'SpoDlp', 'title': 'Use DLP', 'controlCategory': 'Data', 'maxScore': 5, 'rank': 3}]},
         '/v1.0/security/incidents': {'value': [{'id': 'i1', 'displayName': 'Old high', 'status': 'active', 'severity': 'high', 'createdDateTime': OLD}]},
         '/v1.0/security/identities/sensors': {'value': []},
+        '/v1.0/devices': {'value': [{'id': 'd1', 'displayName': 'OLD-PC', 'accountEnabled': True, 'approximateLastSignInDateTime': OLD, 'operatingSystem': 'Windows'}]},
+        '/v1.0/policies/authenticationMethodsPolicy': {'authenticationMethodConfigurations': [{'id': 'sms', 'state': 'enabled'}, {'id': 'fido2', 'state': 'disabled'}]},
+        '/v1.0/policies/crossTenantAccessPolicy/default': {'b2bCollaborationInbound': {'usersAndGroups': {'accessType': 'allowed', 'targets': [{'target': 'AllUsers'}]}}, 'inboundTrust': {'isMfaAccepted': False}},
+        '/v1.0/deviceManagement/deviceConfigurations': {'value': []},
+        '/v1.0/deviceManagement/windowsAutopilotDeploymentProfiles': {'value': []},
+        '/v1.0/deviceManagement/deviceEnrollmentConfigurations': {'value': []},
+        "/v1.0/reports/getOffice365ActiveUserDetail(period='D30')": {'value': [{'hasTeamsLicense': True, 'teamsLastActivityDate': '', 'isDeleted': False}, {'hasTeamsLicense': True, 'teamsLastActivityDate': '2026-11-20', 'isDeleted': False}]},
+        '/v1.0/admin/serviceAnnouncement/issues': {'value': [{'id': 'EX1', 'title': 'Mail delays', 'service': 'Exchange Online', 'classification': 'incident', 'status': 'investigating'}]},
         '/v1.0/security/attackSimulation/simulations': {'value': [{'displayName': 'Phish Q3', 'status': 'succeeded', 'launchDateTime': OLD, 'createdDateTime': OLD}]},
         '/v1.0/security/labels/retentionLabels': {'value': [{'displayName': 'Finance 7y', 'retentionDuration': {'days': 2555}, 'actionAfterRetentionPeriod': 'delete'}]},
         '/v1.0/security/dataSecurityAndGovernance/sensitivityLabels': {'value': [{'name': 'Confidential', 'isActive': True}]},
@@ -707,3 +715,19 @@ class ScopeAndScoreTests(unittest.TestCase):
         self.assertEqual(c['QST-14']['evidence_type'], 'customer_stated')
         self.assertIn('target 70', c['QST-14']['observed'])
         self.assertEqual({x['control_id']: x for x in R.evaluate({})}['QST-14']['result'], 'not_assessed')
+
+
+class HygieneControlTests(unittest.TestCase):
+    def test_new_graph_controls_in_a_run(self):
+        import m365_rules as R
+        f = {'ent_devices': {'status': 'ok', 'data': {'items': [{'name': 'OLD-PC', 'enabled': True, 'last': '2025-01-01T00:00:00Z', 'os': 'Windows'}]}},
+             'authm': {'status': 'ok', 'data': {'methods': {'sms': 'enabled', 'fido2': 'disabled'}}},
+             'xtap': {'status': 'ok', 'data': {'b2b_in_users': {'access': 'allowed', 'targets': ['AllUsers']}, 'trust': {'isMfaAccepted': False}}},
+             'intune_cfg': {'status': 'ok', 'data': {'profiles': [], 'autopilot': [], 'enrolment': []}},
+             'usage': {'status': 'ok', 'data': {'services': {'Teams': {'licensed': 2, 'inactive': 1}}}},
+             'svc_health': {'status': 'ok', 'data': {'items': [{'service': 'Exchange', 'title': 't', 'class': 'incident', 'status': 's'}]}}}
+        ch = {x['control_id']: x for x in R.evaluate(f)}
+        for cid in ('IDN-10', 'IDN-11', 'IDN-12', 'DEV-07', 'LIC-08', 'OBS-07'):
+            self.assertEqual(ch[cid]['result'], 'gap', cid)
+        self.assertIn('sms', ch['IDN-11']['observed'])
+        self.assertEqual({x['control_id']: x for x in R.evaluate({})}['IDN-11']['result'], 'not_assessed')

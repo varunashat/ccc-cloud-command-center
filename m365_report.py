@@ -300,7 +300,7 @@ def ch_identity(S, c):
     adm = [m for m in mfa if m['admin']]
     tiles(S, [(f"{len(mem):,}", 'enabled member users', 'navy'), (f"{len(gu):,}", 'guest accounts', 'navy'), (pct(sum(1 for m in mfa if m['mfa'] and m['type'] != 'guest'), len([m for m in mfa if m['type'] != 'guest'])), 'members registered for MFA', 'green'),
               (f"{sum(1 for m in adm if m['mfa'])} of {len(adm)}", 'administrators with MFA', 'green')], big=20)
-    t = finding_rows(c, ['IDN-01', 'IDN-02', 'IDN-03', 'IDN-04', 'IDN-05', 'IDN-06', 'IDN-07', 'IDN-09', 'IDN-08', 'ORG-01'])
+    t = finding_rows(c, ['IDN-01', 'IDN-02', 'IDN-03', 'IDN-04', 'IDN-05', 'IDN-06', 'IDN-07', 'IDN-09', 'IDN-08', 'IDN-10', 'IDN-11', 'IDN-12', 'ORG-01'])
     if t:
         S.append(t)
     sub = [s for s in c.subs if s['mfa_checked'] and s['subsidiary'] != '(unattributed)']
@@ -390,7 +390,7 @@ def ch_dev(S, c):
     dv = c.items('devices')
     comp = sum(1 for d in dv if d['state'] == 'compliant')
     tiles(S, [(f"{len(dv):,}", 'managed devices', 'navy'), (pct(comp, len(dv)), 'compliant', 'green'), (pct(sum(1 for d in dv if d['enc']), len(dv)), 'encrypted', 'green'), (str(sum(1 for d in dv if d['state'] != 'compliant')), 'not compliant', 'navy')], big=22)
-    t = finding_rows(c, ['DEV-01', 'DEV-02', 'DEV-03', 'DEV-04', 'CA-04', 'DEV-05'])
+    t = finding_rows(c, ['DEV-01', 'DEV-02', 'DEV-03', 'DEV-04', 'DEV-06', 'DEV-07', 'CA-04', 'DEV-05'])
     if t:
         S.append(t)
     sb = [s for s in c.subs if s.get('devices')]
@@ -414,7 +414,7 @@ def ch_dev(S, c):
 
 def ch_data(S, c):
     h1(S, c.n('data'), 'Data, Email & Monitoring', 'Sharing settings, whether your mail domains can be spoofed, and whether security would see an incident.')
-    t = finding_rows(c, ['COL-01', 'COL-02', 'EML-01', 'OBS-01', 'OBS-02', 'HYB-01', 'IDN-09'])
+    t = finding_rows(c, ['COL-01', 'COL-02', 'EML-01', 'EML-02', 'EML-03', 'OBS-01', 'OBS-02', 'HYB-01', 'IDN-09'])
     if t:
         S.append(t)
     dn = c.items('dns')
@@ -450,7 +450,7 @@ def ch_lic(S, c):
             rows.append([E(s['part']), f"{s['purchased']:,}", f"{s['consumed']:,}", f'{un:,}', pct(un, s['purchased'])])
         S.append(table(rows, [FW * .4, FW * .15, FW * .15, FW * .15, FW * .15], align_right=(1, 2, 3, 4)))
     S.append(Paragraph('Findings', H2))
-    t = finding_rows(c, ['LIC-01', 'LIC-02', 'LIC-03', 'LIC-04'])
+    t = finding_rows(c, ['LIC-01', 'LIC-02', 'LIC-03', 'LIC-04', 'LIC-08'])
     if t:
         S.append(t)
     S.append(Paragraph('Overlap is indicative: add-on licences that legitimately stack are not modelled. Confirm each pair against the Microsoft licensing guide before removing a licence.', NOTE))
@@ -506,7 +506,7 @@ def ch_dsec(S, c):
     if t:
         S.append(t)
     S.append(Paragraph('Detection and response', H2))
-    t = finding_rows(c, ['OBS-04', 'OBS-05', 'OBS-02', 'OBS-03'])
+    t = finding_rows(c, ['OBS-04', 'OBS-05', 'OBS-02', 'OBS-03', 'OBS-07'])
     if t:
         S.append(t)
     S.append(Paragraph('Licensing hygiene', H2))

@@ -58,7 +58,13 @@ ENDPOINTS = {
     'retention_labels': dict(path='/v1.0/security/labels/retentionLabels', scopes=['RecordsManagement.Read.All'], roles=['Records Management / Compliance roles (confirm in the pilot)'], consent=True, licence='Microsoft Purview (E3/E5 compliance)', verified=False, doc=LEARN + 'security-labelsroot-list-retentionlabels'),
     'sens_labels': dict(path='/v1.0/security/dataSecurityAndGovernance/sensitivityLabels', scopes=['SensitivityLabel.Read.All'], roles=['Compliance roles (confirm in the pilot)'], consent=True, licence='Microsoft Purview Information Protection', verified=False, doc=LEARN + 'security-datasecurityandgovernance-list-sensitivitylabels'),
     'app_protection': dict(path='/v1.0/deviceAppManagement/iosManagedAppProtections and androidManagedAppProtections', scopes=['DeviceManagementApps.Read.All'], roles=['Intune Administrator read-only / Global Reader'], consent=True, licence='Intune', verified=False, doc=LEARN + 'intune-mam-iosmanagedappprotection-list'),
-    'copilot_usage': dict(path="/v1.0/copilot/reports/getMicrosoft365CopilotUsageUserDetail(period='D30')", scopes=['Reports.Read.All'], roles=['Reports Reader', 'Global Reader'], consent=True, licence='Microsoft 365 Copilot', verified=False, doc=LEARN + 'reportroot-getmicrosoft365copilotusageuserdetail'),
+    'copilot_usage': dict(path="/v1.0/copilot/reports/getMicrosoft365CopilotUsageUserDetail(period='D30')?$format=application/json", scopes=['Reports.Read.All'], roles=['Reports Reader', 'Global Reader'], consent=True, licence='Microsoft 365 Copilot', verified=False, doc=LEARN + 'reportroot-getmicrosoft365copilotusageuserdetail'),
+    'ent_devices': dict(path='/v1.0/devices', scopes=['Device.Read.All'], roles=['Global Reader', 'Security Reader', 'Directory Readers'], consent=True, licence='Entra ID Free', verified=True, doc=LEARN + 'device-list'),
+    'authm': dict(path='/v1.0/policies/authenticationMethodsPolicy', scopes=['Policy.Read.All'], roles=['Global Reader', 'Security Reader'], consent=True, licence='Entra ID Free', verified=True, doc=LEARN + 'authenticationmethodspolicy-get'),
+    'xtap': dict(path='/v1.0/policies/crossTenantAccessPolicy/default', scopes=['Policy.Read.All'], roles=['Global Reader', 'Security Reader'], consent=True, licence='Entra ID Free', verified=True, doc=LEARN + 'crosstenantaccesspolicyconfigurationdefault-get'),
+    'intune_cfg': dict(path='/v1.0/deviceManagement/deviceConfigurations, windowsAutopilotDeploymentProfiles, deviceEnrollmentConfigurations', scopes=['DeviceManagementConfiguration.Read.All', 'DeviceManagementServiceConfig.Read.All'], roles=['Global Reader', 'Intune read-only roles'], consent=True, licence='Intune', verified=True, doc=LEARN + 'intune-deviceconfig-deviceconfiguration-list'),
+    'usage': dict(path="/v1.0/reports/getOffice365ActiveUserDetail(period='D30')?$format=application/json", scopes=['Reports.Read.All'], roles=['Reports Reader', 'Global Reader'], consent=True, licence='Microsoft 365', verified=True, doc=LEARN + 'reportroot-getoffice365activeuserdetail'),
+    'svc_health': dict(path='/v1.0/admin/serviceAnnouncement/issues', scopes=['ServiceHealth.Read.All'], roles=['Service Support Admin or Global Reader'], consent=True, licence='Microsoft 365', verified=True, doc=LEARN + 'serviceannouncement-list-issues'),
     'dns': dict(path='DNS-over-HTTPS TXT lookup of each verified domain (public data, no tenant access)', scopes=[], roles=[], consent=False, licence='None', verified=True, doc='https://learn.microsoft.com/en-us/defender-office-365/email-authentication-about'),
 }
 
@@ -257,6 +263,21 @@ for _c_ in CONTROLS:
     _c_['user_impact'] = _m[2] if _m else ''
     _c_['rollback'] = _m[3] if _m else ''
 
+CONTROLS += [
+    _c('IDN-10', 'B', 'Stale device objects are reviewed', 'Enabled device objects that have not signed in for 90 days are reviewed and removed', 'ent_devices', 'implemented', 'stale_devices', guidance=ZT, sev='Low', collector='ent_devices',
+       limits='Based on the approximate last sign-in time Entra ID keeps for each device, which can lag by about two weeks.', fallback='Entra admin centre > Devices > All devices, filter by activity.'),
+    _c('IDN-11', 'B', 'Authentication methods policy favours phishing-resistant methods', 'SMS and voice are not enabled as sign-in methods, and FIDO2 or Microsoft Authenticator is enabled', 'authm', 'implemented', 'auth_methods', guidance=ZT, sev='Medium', collector='authm',
+       limits='Reads the tenant policy. Which users are targeted by each method is not assessed.', fallback='Entra admin centre > Protection > Authentication methods > Policies.'),
+    _c('IDN-12', 'B', 'Cross-tenant access defaults for guests and partners', 'Inbound B2B access is restricted or inbound MFA trust is configured', 'xtap', 'implemented', 'xtenant', guidance=ZT, sev='Medium', collector='xtap',
+       limits='Reads the default policy only. Partner-specific overrides are not assessed.', fallback='Entra admin centre > External Identities > Cross-tenant access settings.'),
+    _c('DEV-07', 'G', 'Intune configuration breadth: profiles, update rings, Autopilot, enrolment restrictions', 'Configuration profiles, a Windows update ring, an Autopilot profile and enrolment restrictions exist', 'intune_cfg', 'implemented', 'intune_breadth', guidance=ZT, sev='Medium', collector='intune_cfg',
+       limits='Checks that the objects exist, not that they are assigned to the right groups or that the settings are correct.', fallback='Intune admin centre > Devices > Configuration, Windows 10 and later updates, Enrollment.'),
+    _c('LIC-08', 'N', 'Licensed users with no activity in the service they are licensed for', 'Fewer than 10 percent of licensed users have no activity in 30 days in each service', 'usage', 'implemented', 'lic_usage', guidance=ZT, sev='Low', collector='usage',
+       limits='From the Microsoft 365 usage report (30 days). If the tenant conceals user names in reports, users appear as hashes.', fallback='Microsoft 365 admin centre > Reports > Usage.'),
+    _c('OBS-07', 'L', 'Open Microsoft 365 service health incidents', 'No unresolved service incident affects the tenant', 'svc_health', 'implemented', 'svc_health', guidance=ZT, sev='Low', collector='svc_health',
+       limits='Shows issues Microsoft has published for this tenant at the time of the run.', fallback='Microsoft 365 admin centre > Health > Service health.'),
+]
+
 _EXP = {'DSC-01': 'Sensitivity labels exist and are active (publication to users and application to content cannot be read with Graph and are not claimed)',
         'DSC-03': 'Retention labels exist (location-based retention policies and records settings cannot be read with Graph and are not claimed)',
         'COP-08': 'Active use of Copilot is measured against licences held'}
@@ -277,7 +298,7 @@ CONTROLS += [
        fallback='Defender portal: Cloud apps > Policies, App connectors, Cloud Discovery; export.'),
 ]
 for _c_ in CONTROLS:
-    if _c_['id'] in ('OBS-06', 'MDC-01'):
+    if _c_['id'] in ('OBS-06', 'MDC-01', 'IDN-10', 'IDN-11', 'IDN-12', 'DEV-07', 'LIC-08', 'OBS-07'):
         _m = _meta.META.get(_c_['id'])
         _c_['frameworks'] = [{'framework': f, 'area': a} for f, a in (_m[0] if _m else [])]
         _c_['effort_days'] = _m[1] if _m else ''
