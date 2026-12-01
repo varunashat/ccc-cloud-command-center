@@ -72,7 +72,7 @@ def narrative(res, chat=None):
         return base
 
 
-def run(rid, user, tenant, subs, customer, modules=None, target=''):
+def run(rid, user, tenant, subs, customer, modules=None, target='', fgt=''):
     import boq_compliance
     st = STATE[rid]
 
@@ -84,6 +84,8 @@ def run(rid, user, tenant, subs, customer, modules=None, target=''):
         for m in modules:
             sources |= eng.MODULE_SOURCES[m]
         ev = eng.collect(call, tenant, subs, progress, sources=sources)
+        if fgt:
+            ev['fgt_config'] = fgt
         if 'entra' in sources:
             progress('Reading Microsoft Entra ID (admins, MFA, Conditional Access, apps)…')
             import waf_entra
@@ -129,7 +131,7 @@ def run(rid, user, tenant, subs, customer, modules=None, target=''):
         STATE[rid] = {'status': 'failed', 'error': str(e)[:300]}
 
 
-def start(user, tenant, subs, customer, modules=None, target=''):
+def start(user, tenant, subs, customer, modules=None, target='', fgt=''):
     from discovery.azure_discovery import check_subscriptions, check_tenant
     tenant, subs = check_tenant(tenant), check_subscriptions(subs)
     if any(s.get('status') == 'running' and s.get('user') == user for s in STATE.values()):
@@ -137,7 +139,7 @@ def start(user, tenant, subs, customer, modules=None, target=''):
     modules = [m for m in (modules or list(eng.MODULES)) if m in eng.MODULES] or list(eng.MODULES)
     rid = uuid.uuid4().hex[:10]
     STATE[rid] = {'status': 'running', 'msg': 'Starting…', 'user': user}
-    threading.Thread(target=run, args=(rid, user, tenant, subs, str(customer or '')[:120], modules, str(target or '')[:120]), daemon=True).start()
+    threading.Thread(target=run, args=(rid, user, tenant, subs, str(customer or '')[:120], modules, str(target or '')[:120], str(fgt or '')[:8_000_000]), daemon=True).start()
     return rid
 
 
@@ -267,6 +269,28 @@ def export_xlsx(rec, path):
             wsb.append(['Item', 'Value']); hdr(wsb)
             wsb.append(['Priced lines', bs['lines']]); wsb.append(['Monthly, pay-as-you-go', f"{bs['currency']} {bs['monthly_payg']:,.2f}"]); wsb.append(['Monthly, recommended mix', f"{bs['currency']} {bs['monthly_rec']:,.2f}"])
             wsb.append(['Full BOQ workbook', f"/ai/waf/boq?id={rec['id']}&f=boq.xlsx"]); wsb.append(['BOQ web page', f"/ai/waf/boq?id={rec['id']}&f=boq.html"])
+    nv = res.get('nva')
+    if nv and (nv.get('nvas') or nv.get('steering')):
+        wn = wb.create_sheet('Network appliances')
+        wn.append(['Vendor', 'Name', 'Type', 'Resource group', 'Region', 'Size', 'Zones', 'IP forwarding', 'Private IPs', 'Public IPs', 'Subnets', 'Load balancers', 'Licence', 'Image']); hdr(wn)
+        for v in nv['nvas']:
+            wn.append([v['vendor_label'], v['name'], v['kind'], v['rg'], v['location'], v['size'], ','.join(map(str, v['zones'])), {True: 'yes', False: 'no', None: ''}[v['ip_fwd']], ', '.join(v['ips']), ', '.join(v['public_ips']), ', '.join(v['subnets']), ', '.join(v['lbs']), v['licence'], v['image']])
+        wf = wb.create_sheet('Traffic steering')
+        wf.append(['VNet', 'Subnet', 'Prefix', 'Role', 'Route table', 'NSG', 'Internet / default path', 'Status', 'East-west routes via appliances', 'On-premises']); hdr(wf)
+        for r in nv['steering']:
+            wf.append([r['vnet'], r['subnet'], r['prefix'], r['role'], r['route_table'], 'yes' if r['nsg'] else 'no', r['default'], r['status'], '; '.join(r['east_west']), r['to_onprem']])
+        cf = nv.get('config')
+        if cf:
+            wp = wb.create_sheet('FortiGate policies')
+            wp.append(['ID', 'Name', 'From', 'To', 'Source', 'Destination', 'Service', 'Action', 'NAT', 'Log', 'Security profiles', 'Disabled']); hdr(wp)
+            for x in cf['policies']:
+                wp.append([x['id'], x['name'], x['src'], x['dst'], x['srcaddr'], x['dstaddr'], x['service'], x['action'], 'yes' if x['nat'] else '', x['log'], 'yes' if x['utm'] else 'no', 'yes' if x['disabled'] else ''])
+            wv = wb.create_sheet('FortiGate VIPs and VPN')
+            wv.append(['Kind', 'Name', 'External', 'Maps to', 'Azure resource', 'Detail']); hdr(wv)
+            for v in cf['vips']:
+                wv.append(['VIP', v['name'], v['extip'], v['mappedip'], v['target'], f"{v['extport']}->{v['mappedport']} {v['protocol']}" if v['portforward'] else 'all ports'])
+            for t in cf['ipsec']:
+                wv.append(['IPsec', t['name'], t['remote'], '', '', f"IKEv{t['ike']} {t['proposal']} {t['dh']}"])
     tp = res.get('topology')
     if tp:
         wt = wb.create_sheet('Network topology')
@@ -752,7 +776,7 @@ def install(handler_cls):
             return self.send(401, {'error': 'Sign in first.'})
         try:
             size = int(self.headers.get('Content-Length', '0') or 0)
-            p = json.loads(self.rfile.read(size) or b'{}') if 0 < size < 200_000 else {}
+            p = json.loads(self.rfile.read(size) or b'{}') if 0 < size < 9_000_000 else {}
             if path == '/ai/waf/boqrun':
                 rid = str(p.get('id', ''))
                 rec = _jload(_root() / 'runs' / (rid + '.json'), None) if re.fullmatch(r'[a-f0-9]{10}', rid) else None
@@ -771,7 +795,7 @@ def install(handler_cls):
                 checks += waf_entra.verify(user, t)
                 bad = [c for c in checks if not c['ok']]
                 return self.send(200, {'checks': checks, 'user': user, 'request_text': waf_entra.access_request(user, t, bad) if bad else ''})
-            return self.send(200, {'task': start(user, str(p.get('tenant', '')), subs, p.get('customer'), p.get('modules'), p.get('target'))})
+            return self.send(200, {'task': start(user, str(p.get('tenant', '')), subs, p.get('customer'), p.get('modules'), p.get('target'), p.get('fortigate'))})
         except Exception as e:
             return self.send(400, {'error': str(e)[:300]})
 

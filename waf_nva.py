@@ -238,7 +238,10 @@ def analyze(inv):
             'Enable IP forwarding on every network interface that carries routed traffic. Without it Azure drops packets that are not addressed to the appliance itself.')
         add('Security', 'High', 'Workload subnets send Internet traffic around the network appliance', [f"{r['vnet']}/{r['subnet']}: {r['default']}" for r in wl if r['default_kind'] in ('internet',)],
             'Add a route table with 0.0.0.0/0 to the appliance (or its internal load balancer address) on every workload subnet, and block direct outbound with an NSG.')
-        add('Security', 'Medium', 'Appliance network interface subnet has no network security group', [f"{v['name']}: {s}" for v in nvas for n in v['nics'] for s in n['subnet'] if not n['nsg'] and not any(vnets.get(i[0], {}).get('subnets', {}).get(i[1], {}).get('nsg') for i in [subnets_by_id.get(x, ('', ''))] for x in n['subnet_ids'])],
+        def sub_has_nsg(sid):
+            vid, sk = subnets_by_id.get(sid, ('', ''))
+            return bool(vnets.get(vid, {}).get('subnets', {}).get(sk, {}).get('nsg'))
+        add('Security', 'Medium', 'Appliance network interface subnet has no network security group', [f"{v['name']}: {n['subnet'][k]}" for v in nvas for n in v['nics'] for k, sid in enumerate(n['subnet_ids']) if sid and not n['nsg'] and not sub_has_nsg(sid)],
             'Attach an NSG to the appliance subnets (allow only the traffic the appliance needs); the appliance enforces policy, the NSG protects the appliance itself.')
         # east-west: spoke -> hub peering must allow forwarded traffic for NVA routed traffic
         hubs = {n for n in (v['id'] for v in vnets.values()) for nv in nvas for nic in nv['nics'] for sid in nic['subnet_ids'] if sid.startswith(n + '/subnets/')}
@@ -393,7 +396,8 @@ def analyze_config(cfg, nva=None):
     add('Medium', 'FortiGate has disabled policies left in the base', [f"policy {p['id']} {p['name']}" for p in policies if p['disabled']][:50], 'Remove policies that are no longer needed.')
     add('Medium', 'FortiGate high availability is not configured', [] if (ha.get('mode') and ha['mode'][0] != 'standalone') else ['system ha mode: ' + (_v(ha, 'mode') or 'not set')], 'Configure active-passive HA with the Azure SDN connector, or two standalone units behind a load balancer.')
     return {'meta': cfg.get('meta') or {}, 'hostname': _v(glob, 'hostname'), 'interfaces': interfaces, 'policy_count': len(policies), 'accept': len(acc), 'matrix': sorted(matrix.values(), key=lambda m: -m['accept'])[:60], 'policies': policies[:400],
-            'any_any': len(anyany), 'no_log': len(nolog), 'no_utm_to_internet': len(noutm), 'vips': vlist, 'routes': routes[:100], 'ipsec': p1, 'admins': adm, 'ha': {k: _v(ha, k) for k in ('mode', 'group-name', 'hbdev', 'session-pickup')}, 'findings': F}
+            'any_any': len(anyany), 'no_log': len(nolog), 'no_utm_to_internet': len(noutm), 'vips': vlist, 'routes': routes[:100], 'ipsec': p1, 'admins': adm, 'ha': {k: _v(ha, k) for k in ('mode', 'group-name', 'hbdev', 'session-pickup')}, 'findings': F,
+            'secret_note': 'Secrets in the export (passwords, pre-shared keys, certificates, encrypted values) were dropped while reading ' + str(cfg.get('meta', {}).get('secret_lines_dropped', 0)) + ' lines; the file was not stored.'}
 
 
 def flows_from_config(a):

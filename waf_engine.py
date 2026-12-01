@@ -975,6 +975,23 @@ def analyze(ev, modules=None):
                   iss['fix'], False, '', None, source='Network flow analysis')
     except Exception as exc:
         ev.setdefault('warnings', []).append(f'Network flow analysis skipped: {exc}')
+    nva = None
+    try:
+        import waf_nva
+        nva = waf_nva.analyze(inv)
+        cfg_text = ev.pop('fgt_config', '')
+        if cfg_text and nva['nvas']:
+            nva['config'] = waf_nva.analyze_config(waf_nva.parse_fortigate(cfg_text), nva)
+            nva['config']['flows'] = waf_nva.flows_from_config(nva['config'])
+        elif cfg_text:
+            nva['config'] = waf_nva.analyze_config(waf_nva.parse_fortigate(cfg_text), nva)
+            nva['config']['flows'] = waf_nva.flows_from_config(nva['config'])
+        for f in nva['findings'] + ((nva.get('config') or {}).get('findings') or []):
+            R.add(f['pillar'], 'Network appliance' if f['pillar'] != 'Operational Excellence' else 'Network appliance', f['sev'], f['title'],
+                  [{'name': str(i)[:160], 'type': 'network appliance', 'rg': '', 'sub': '', 'location': '', 'detail': '', 'saving': 0, 'id': ''} for i in f['items']], f['fix'], False, '', None, source='Network appliance analysis')
+        nva.pop('ip_index', None)
+    except Exception as exc:
+        ev.setdefault('warnings', []).append(f'Network appliance analysis skipped: {exc}')
     arch = None
     try:
         import waf_arch
@@ -1060,7 +1077,7 @@ def analyze(ev, modules=None):
                         'metrics_read': len(metrics), 'metrics_planned': ev.get('metrics_planned', 0), 'tag_coverage': tag_cov,
                         'types': sorted(((k, len(v)) for k, v in by_type.items() if '/' in k and k.count('/') == 1), key=lambda kv: -kv[1])[:20]},
             'topology': _topology(inv), 'register': _register(inv, cost, metrics, R.findings, util), 'entry_points': _entries(inv),
-            'warnings': ev.get('warnings', []), 'idle': idle, 'network': net, 'architecture': arch}
+            'warnings': ev.get('warnings', []), 'idle': idle, 'network': net, 'architecture': arch, 'nva': nva}
     try:
         import waf_insights as wi
         out['analytics'] = wi.analytics(out, ev)
