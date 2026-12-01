@@ -71,3 +71,12 @@ class RagTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class TamKeepsOriginalLookTests(unittest.TestCase):
+    def test_enterprise_layer_skips_tam_paths(self):
+        import ui_enterprise as U
+        self.assertTrue(U._is_tam('/tam'))
+        self.assertTrue(U._is_tam('/tam/services-forecast-dashboard.html?x=1'))
+        self.assertFalse(U._is_tam('/waf-assessment'))
+        self.assertFalse(U._is_tam('/tamper'))

@@ -22,13 +22,19 @@ def decorate(body, user=None):
     return s.encode('utf-8')
 
 
+def _is_tam(path):
+    """The TAM dashboards keep their original look: the enterprise layer is never added to /tam pages."""
+    p = str(path or '').split('?', 1)[0]
+    return p == '/tam' or p.startswith('/tam/')
+
+
 def install(handler_cls):
     if getattr(handler_cls, '_ui_installed', False):
         return
     real_get, real_send_raw = handler_cls.do_GET, handler_cls.send_raw
 
     def send_raw(self, code, body, ctype='application/octet-stream', cache='no-store', *a, **k):
-        if str(ctype).startswith('text/html') and isinstance(body, (bytes, bytearray)):
+        if str(ctype).startswith('text/html') and isinstance(body, (bytes, bytearray)) and not _is_tam(getattr(self, 'path', '')):
             user = None
             try:
                 user = self._user()
@@ -51,7 +57,7 @@ def install(handler_cls):
     real_send = handler_cls.send
 
     def send(self, code, body, ctype='application/json'):
-        if ctype == 'text/html' and isinstance(body, str):
+        if ctype == 'text/html' and isinstance(body, str) and not _is_tam(getattr(self, 'path', '')):
             try:
                 user = self._user()
             except Exception:
