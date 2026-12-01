@@ -324,19 +324,7 @@ class Store(unittest.TestCase):
         with self.assertRaises(ValueError):
             st.cdir('../../etc')
 
-    def test_secret_refused_without_key(self):
-        c = st.create('C', 'x')
-        with self.assertRaises(PermissionError):
-            svc.connect_app(c['id'], 'x', TID, 'app', 'secret-value', '2027-01-01')
 
-    def test_secret_sealed_and_never_public(self):
-        os.environ['CCC_M365_KEY'] = Fernet.generate_key().decode()
-        c = st.create('C2', 'x')
-        out = svc.connect_app(c['id'], 'x', TID, 'app', 'secret-value', '2027-01-01')
-        self.assertNotIn('secret-value', json.dumps(out))
-        raw = (st.cdir(c['id']) / 'customer.json').read_text()
-        self.assertNotIn('secret-value', raw)
-        self.assertNotIn('secret-value', json.dumps(st.audit_log(c['id'])))
 
     def test_invitation_hashed_expiry_single_use(self):
         c = st.create('C3', 'x')
@@ -362,19 +350,6 @@ class Store(unittest.TestCase):
         self.assertNotIn('def', r)
         self.assertIn('ok', r)
 
-    def test_delete_evidence_and_revoke_are_independent(self):
-        os.environ['CCC_M365_KEY'] = Fernet.generate_key().decode()
-        c = st.create('C5', 'x')
-        svc.connect_app(c['id'], 'x', TID, 'app', 'sss', '2027-01-01')
-        st.save_run(c['id'], {'id': 'bbbbbbbbbb', 'status': 'completed'})
-        st.delete_evidence(c['id'], 'x')
-        self.assertEqual(st.runs(c['id']), [])
-        self.assertTrue(st.get(c['id'])['sealed'])                      # access untouched
-        st.save_run(c['id'], {'id': 'cccccccccc', 'status': 'completed'})
-        st.revoke_access(c['id'], 'x')
-        self.assertFalse(st.get(c['id'])['sealed'])
-        self.assertEqual(len(st.runs(c['id'])), 1)                      # evidence untouched
-        self.assertTrue(any(e['event'] == 'access_revoked' for e in st.audit_log(c['id'])))
 
 
 class Service(unittest.TestCase):
@@ -473,13 +448,6 @@ class Service(unittest.TestCase):
             svc.record_test(c['id'], 'x', 'T1', 'as_expected', 'ok', '')
         self.assertEqual(svc.record_test(c['id'], 'x', 'T2', 'not_run', '', '')['outcome'], 'not_run')
 
-    def test_option_b_not_configured_is_explicit(self):
-        for k in ('CCC_M365_CLIENT_ID', 'CCC_M365_CLIENT_SECRET', 'CCC_PUBLIC_URL', 'CCC_M365_KEY'):
-            os.environ.pop(k, None)
-        c = st.create('B', 'x')
-        with self.assertRaises(ValueError) as e:
-            svc.new_invitation(c['id'], 'x', 24, '')
-        self.assertIn('CCC_M365_CLIENT_ID', str(e.exception))
 
     def test_callback_rejects_unknown_state_and_denied_consent(self):
         with self.assertRaises(ValueError):
@@ -568,17 +536,6 @@ class Http(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertNotIn(b'SECRETFACT', b)
 
-    def test_public_invite_page_and_replay(self):
-        c = st.create('Invite Co', 'x')
-        tok = st.invite(c['id'], 'x', 1)
-        code, b = self.req('/m365-connect?t=' + tok, user=None)
-        self.assertEqual(code, 200)
-        self.assertIn(b'Invite Co', b)
-        self.assertIn(b'does not read email', b.lower())
-        code, b = self.req('/m365-connect?t=bogus', user=None)
-        self.assertEqual(code, 400)
-        code, b = self.req('/m365/callback?state=forged&code=1', user=None)
-        self.assertEqual(code, 400)
 
     def test_page_served(self):
         code, b = self.req('/m365-assessment')
@@ -731,3 +688,17 @@ class HygieneControlTests(unittest.TestCase):
             self.assertEqual(ch[cid]['result'], 'gap', cid)
         self.assertIn('sms', ch['IDN-11']['observed'])
         self.assertEqual({x['control_id']: x for x in R.evaluate({})}['IDN-11']['result'], 'not_assessed')
+
+
+class OnlyAssessorSignIn(unittest.TestCase):
+    def test_options_b_and_c_are_removed(self):
+        import m365_service as svc
+        import m365_page
+        self.assertNotIn('Option B', m365_page.PAGE)
+        self.assertNotIn('Option C', m365_page.PAGE)
+        with self.assertRaises(ValueError):
+            svc.set_option('x', 'u', 'B')
+        with self.assertRaises(ValueError):
+            svc.new_invitation('x', 'u', 24, '')
+        with self.assertRaises(ValueError):
+            svc.connect_app('x', 'u', 'a', 'b', 'c', '2027-01-01')

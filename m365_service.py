@@ -86,6 +86,8 @@ def token_fn(cust, user):
         if not cust.get('tenant_id'):
             raise ValueError('Enter the customer directory (tenant) id first.')
         return lambda: waf_entra.token(user, cust['tenant_id'])
+    if opt in ('B', 'C'):
+        raise ValueError('Customer invitations and customer-registered applications were removed. Use the assessor sign-in.')
     if cust.get('status') in ('revoked', 'not_connected') and opt in ('B', 'C'):
         raise ValueError('The connection is ' + cust['status'].replace('_', ' ') + '.')
     if opt == 'B':
@@ -121,8 +123,8 @@ def DELEGATED_SCOPES_FQ():
 
 # ---- connection options ----------------------------------------------------
 def set_option(cid, actor, option, tenant_id=''):
-    if option not in ('A', 'B', 'C'):
-        raise ValueError('Option must be A, B or C.')
+    if option != 'A':
+        raise ValueError('Only the assessor sign-in is available. Customer invitations and customer-registered applications were removed.')
     c = st.get(cid)
     c['option'] = option
     if tenant_id:
@@ -157,6 +159,10 @@ def add_directories(actor, items):
 
 
 def connect_app(cid, actor, tenant_id, client_id, secret, expires):
+    raise ValueError('Customer-registered applications were removed. Use the assessor sign-in.')
+
+
+def _old_connect_app(cid, actor, tenant_id, client_id, secret, expires):
     """Option C: customer-approved application. Secret is sealed at once and never returned."""
     if not (tenant_id and client_id and secret and expires):
         raise ValueError('Tenant id, application id, secret and its expiry date are all required.')
@@ -173,6 +179,10 @@ def connect_app(cid, actor, tenant_id, client_id, secret, expires):
 
 
 def new_invitation(cid, actor, hours, expected_tenant):
+    raise ValueError('Customer invitations were removed. Use the assessor sign-in.')
+
+
+def _old_new_invitation(cid, actor, hours, expected_tenant):
     s = setup_status()
     if not s['option_b']:
         raise ValueError('Option B is not configured yet. Still needed: ' + ', '.join(s['needs']))
