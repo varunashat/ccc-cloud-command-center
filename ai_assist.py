@@ -527,6 +527,11 @@ def install(handler_cls):
         waf_assessment.install(handler_cls)
     except Exception:
         logging.warning('waf assessment not installed', exc_info=True)
+    try:                                                  # agentic RAG assistant over assessments and documents
+        import rag_agent
+        rag_agent.install(handler_cls)
+    except Exception:
+        logging.warning('rag agent not installed', exc_info=True)
     try:                                                  # Microsoft 365 security, governance and audit assessment
         import m365_page
         m365_page.install(handler_cls)
