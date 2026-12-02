@@ -512,6 +512,11 @@ def install(handler_cls):
         foundry_studio.install(handler_cls)
     except Exception:
         logging.warning('foundry_studio not installed', exc_info=True)
+    try:                                                  # Social Networking > Instagram (studio, approval queue, scheduler)
+        import social_ig
+        social_ig.install(handler_cls)
+    except Exception:
+        logging.warning('social_ig not installed', exc_info=True)
     try:                                                  # one enterprise look and shell for every page
         import ui_enterprise
         ui_enterprise.install(handler_cls)
