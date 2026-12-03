@@ -21,3 +21,5 @@ This matrix tracks evidence collected by the application, not certification or v
 Microsoft references: [Zero Trust assessment overview](https://learn.microsoft.com/en-us/security/zero-trust/assessment/overview), [Entra role limitations](https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/permissions-reference#global-reader), [Azure WAF security guidance](https://learn.microsoft.com/en-us/azure/web-application-firewall/secure-web-application-firewall), [Front Door WAF logging](https://learn.microsoft.com/en-us/azure/web-application-firewall/afds/waf-front-door-monitor).
 
 Next batch: confirm live WAF inventory with a scoped Azure session, then add diagnostic configuration evidence separately from ingestion evidence. For Modern Workspace, start a permission and licensing feasibility pass for read-only Conditional Access collection before adding unattended collection.
+
+The [Modern Workspace security control catalog](MODERN_WORKSPACE_SECURITY_CATALOG.md) is the detailed implementation and evidence baseline for the Microsoft 365 side of future batches.
