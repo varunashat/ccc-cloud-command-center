@@ -143,8 +143,11 @@ def collect(workflow, selected, call):
         else:
             rows, findings, gaps = waf_assessment.summarize(inventory, subs)
             sources.append({'source': 'Azure Resource Graph', 'status': 'available' if rows else 'empty'})
+            diagnostics, diagnostic_findings, diagnostic_gaps = waf_assessment.collect_diagnostics(rows, selected, call)
+            findings.extend(diagnostic_findings)
+            gaps.extend(diagnostic_gaps)
             sources.extend([
-                {'source': 'Azure Monitor diagnostic settings', 'status': 'not_assessed'},
+                diagnostics,
                 {'source': 'Log Analytics WAF and Firewall telemetry', 'status': 'not_assessed'},
             ])
     else:

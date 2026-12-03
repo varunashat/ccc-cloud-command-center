@@ -1,5 +1,15 @@
 """Read-only configuration evidence for Azure WAF and separate firewall controls."""
 
+import re
+from urllib.parse import quote
+
+
+ARM = "https://management.azure.com"
+DIAGNOSTICS_SUFFIX = "/providers/Microsoft.Insights/diagnosticSettings?api-version=2021-05-01-preview"
+MAX_DIAGNOSTIC_READS = 12
+_GUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+_ARM_NAME = re.compile(r"[a-z0-9_.()-]{1,128}", re.I | re.ASCII)
+
 APPGW_POLICY = "microsoft.network/applicationgatewaywebapplicationfirewallpolicies"
 FRONT_DOOR_POLICY = "microsoft.network/frontdoorwebapplicationfirewallpolicies"
 APPGW = "microsoft.network/applicationgateways"
@@ -45,7 +55,7 @@ def _query():
 
 QUERY = _query()
 BASELINE_GAPS = (
-    "Diagnostics, Log Analytics ingestion and observed traffic are not assessed in this configuration run.",
+    "Log Analytics ingestion, observed traffic and diagnostic destination health are not assessed.",
     "Per-domain, listener and path coverage, origin restrictions and routing through Azure Firewall are not verified.",
     "Managed rule versions, rule overrides and scoped exclusions need further evidence.",
     "Resource Graph visibility depends on the selected subscriptions and caller permissions. No visible record is not proof that no resource exists.",
@@ -81,8 +91,9 @@ def summarize(records, subscriptions):
         ident = str(record.get("id") or "")
         segments = ident.lower().split("/")
         sub = str(record.get("subscriptionId") or "").lower()
-        if (kind not in TYPES or len(segments) < 9 or segments[1] != "subscriptions"
-                or segments[2] != sub or sub not in allowed or segments[5] != "providers"
+        if (kind not in TYPES or len(segments) < 9 or segments[0] or segments[1] != "subscriptions"
+                or segments[2] != sub or sub not in allowed or segments[3] != "resourcegroups"
+                or segments[5] != "providers" or len(segments) % 2 != 1
                 or "/".join([segments[6], *segments[7::2]]) != kind):
             skipped = True
             continue
@@ -90,7 +101,7 @@ def summarize(records, subscriptions):
                 "standard_azurefrontdoor", "premium_azurefrontdoor"):
             continue
         row = {key: record.get(key) for key in ("id", "name", "location")}
-        row.update(subscriptionId=sub, sku=record.get("skuName") or record.get("skuTier") or None)
+        row.update(subscriptionId=sub, resourceType=kind, sku=record.get("skuName") or record.get("skuTier") or None)
         if kind in (APPGW_POLICY, FRONT_DOOR_POLICY):
             row["control"] = "Application Gateway WAF policy" if kind == APPGW_POLICY else "Front Door WAF policy"
             row["mode"] = record.get("mode") or None
@@ -128,3 +139,161 @@ def summarize(records, subscriptions):
         for row in rows if row["assessmentStatus"] in ("gap_found", "review")
     ]
     return rows, findings, gaps
+
+
+# Official Azure Monitor supported-log category names for these resource types.
+# Firewall app/network records are separate from WAF; aggregate and extra
+# categories do not replace application and network rule logs.
+_LOG_FAMILIES = {
+    APPGW: {"waf": ("ApplicationGatewayFirewallLog",)},
+    FRONT_DOOR_CLASSIC: {"waf": ("FrontdoorWebApplicationFirewallLog",)},
+    FRONT_DOOR_PROFILE: {"waf": ("FrontDoorWebApplicationFirewallLog",)},
+    FIREWALL: {
+        "applicationRules": ("AZFWApplicationRule", "AzureFirewallApplicationRule"),
+        "networkRules": ("AZFWNetworkRule", "AzureFirewallNetworkRule"),
+    },
+}
+_DESTINATIONS = {
+    "workspaceId": "Log Analytics",
+    "storageAccountId": "Storage account",
+    "eventHubAuthorizationRuleId": "Event Hubs",
+    "serviceBusRuleId": "Service Bus",
+    "marketplacePartnerId": "Partner integration",
+}
+
+
+def _diagnostic_url(row, allowed):
+    """Revalidate scope and type before constructing a provider GET; never follow a nextLink."""
+    parts = row["id"].split("/")
+    if (len(parts) != 9 or parts[0]
+            or [parts[i].lower() for i in (1, 3, 5)] != ["subscriptions", "resourcegroups", "providers"]
+            or not _GUID.fullmatch(parts[2]) or parts[2].lower() not in allowed
+            or parts[2].lower() != row["subscriptionId"]
+            or "/".join(parts[6:8]).lower() != row["resourceType"]
+            or any(not _ARM_NAME.fullmatch(parts[i]) or parts[i] in (".", "..") for i in (4, 8))):
+        return None
+    return ARM + "/".join(quote(part, safe="") for part in parts) + DIAGNOSTICS_SUFFIX
+
+
+def _diagnostic_evidence(result, families):
+    if (not isinstance(result, dict) or result.get("nextLink")
+            or not isinstance(result.get("value"), list)):
+        return {"status": "unavailable", "reason": "Unexpected settings response; coverage could not be confirmed."}
+
+    enabled_types = {family: set() for family in families}
+    destinations = {family: set() for family in families}
+    explicit_off, unresolved_groups, undelivered = set(), False, set()
+    for setting in result["value"]:
+        props = setting.get("properties") if isinstance(setting, dict) else None
+        if not isinstance(props, dict) or not isinstance(props.get("logs", []), list):
+            return {"status": "unavailable", "reason": "Unexpected settings format; coverage could not be confirmed."}
+        target_types = {label for key, label in _DESTINATIONS.items()
+                        if isinstance(props.get(key), str) and props[key].strip()}
+        for entry in props.get("logs", []):
+            if not isinstance(entry, dict) or type(entry.get("enabled")) is not bool:
+                return {"status": "unavailable", "reason": "Unexpected log configuration; coverage could not be confirmed."}
+            category = str(entry.get("category") or "").casefold()
+            group = str(entry.get("categoryGroup") or "").casefold()
+            if entry["enabled"] and group and group != "alllogs":
+                unresolved_groups = True
+            for family, names in families.items():
+                named = [name for name in names if category == name.casefold()]
+                if not named and group != "alllogs":
+                    continue
+                if entry["enabled"] and target_types:
+                    enabled_types[family].update(named or ["allLogs"])
+                    destinations[family].update(target_types)
+                elif entry["enabled"]:
+                    undelivered.add(family)
+                elif named:
+                    explicit_off.add(family)
+    evidence = {}
+    for family in families:
+        if enabled_types[family]:
+            status = "configured"
+        elif unresolved_groups:
+            status = "not_assessed"
+        elif family in undelivered:
+            status = "missing_destination"
+        elif family in explicit_off:
+            status = "disabled"
+        else:
+            status = "not_configured"
+        evidence[family] = {
+            "status": status,
+            "enabledCategories": sorted(enabled_types[family]),
+            "destinationTypes": sorted(destinations[family]),
+        }
+    states = {family["status"] for family in evidence.values()}
+    if len(states) == 1:
+        status = next(iter(states))
+    elif "configured" in states:
+        status = "partially_configured"
+    elif "not_assessed" in states:
+        status = "not_assessed"
+    else:
+        status = "not_configured"
+    return {"status": status, "logFamilies": evidence}
+
+
+def collect_diagnostics(rows, selected, call):
+    """Collect a bounded configuration snapshot; no write, traffic, or workspace calls."""
+    settings = {"source": "Azure Monitor diagnostic settings", "status": "not_assessed",
+                "total": 0, "checked": 0, "unavailable": 0, "notAssessed": 0}
+    findings, gaps = [], []
+    allowed = set(selected["subscriptions"])
+    candidates = sorted((r for r in rows if r["resourceType"] in _LOG_FAMILIES),
+                        key=lambda r: r["id"].casefold())
+    prior, requests, stop = {}, 0, None
+    for row in candidates:
+        ident = row["id"].casefold()
+        if ident in prior:
+            row["diagnosticSettings"] = prior[ident]
+            continue
+        settings["total"] += 1
+        kind = row["resourceType"]
+        url = _diagnostic_url(row, allowed)
+        if kind == APPGW and str(row.get("sku") or "").casefold() in (
+                "standard_small", "standard_medium", "standard_large", "standard_v2", "basic"):
+            outcome = {"status": "not_applicable", "reason": "Visible gateway SKU does not include WAF."}
+        elif not url:
+            outcome = {"status": "not_assessed", "reason": "Resource ID could not be safely verified."}
+        elif stop:
+            outcome = {"status": "not_assessed", "reason": stop}
+        elif requests >= MAX_DIAGNOSTIC_READS:
+            outcome = {"status": "not_assessed", "reason": "Per-run diagnostic read limit reached."}
+        else:
+            requests += 1
+            try:
+                outcome = _diagnostic_evidence(call("GET", url, None, selected["tenant"]), _LOG_FAMILIES[kind])
+            except ValueError as error:
+                code = re.search(r"\bHTTP (401|403|404|429|5[0-9][0-9])\b", str(error))
+                code = code.group(1) if code else None
+                note = {
+                    "401": "Azure authentication expired or the tenant was unavailable.",
+                    "403": "Access to Microsoft.Insights/diagnosticSettings/read was denied.",
+                    "404": "Resource or diagnostic settings provider was not found.",
+                    "429": "Azure throttled the diagnostic settings read.",
+                }.get(code, "Azure did not return diagnostic settings.")
+                outcome = {"status": "unavailable", "reason": note}
+                if code in ("401", "429"):
+                    stop = note + " Further diagnostic reads were skipped."
+        row["diagnosticSettings"] = prior[ident] = outcome
+        state = outcome["status"]
+        if state == "unavailable":
+            settings["unavailable"] += 1
+        elif state in ("not_assessed", "not_applicable"):
+            if state == "not_assessed":
+                settings["notAssessed"] += 1
+        else:
+            settings["checked"] += 1
+            if state != "configured":
+                findings.append({"title": f"{row['control']} diagnostics: {row['name']}", "evidence": outcome})
+    checked, failed, skipped = settings["checked"], settings["unavailable"], settings["notAssessed"]
+    if checked:
+        settings["status"] = "partial" if failed or skipped else "available"
+    elif failed:
+        settings["status"] = "unavailable"
+    if failed or skipped:
+        gaps.append(f"Diagnostic settings: {failed} resource reads unavailable and {skipped} not assessed. See the resource evidence.")
+    return settings, findings, gaps

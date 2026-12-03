@@ -389,17 +389,42 @@
         element("p", report.coverage_note),
         element("p", "Evidence mode: " + report.mode + " · Captured: " + report.captured_at),
       );
+      const statusLabels = {
+        observed: "Evidence observed",
+        gap: "Gap found",
+        not_assessed: "Not assessed",
+      };
+      const totals = new Map();
+      for (const finding of report.findings)
+        totals.set(finding.status, (totals.get(finding.status) || 0) + 1);
+      result.append(element("p", Object.entries(statusLabels)
+        .map(([key, label]) => label + ": " + (totals.get(key) || 0)).join(" · ")));
       const tableBox = element("div", "");
       tableBox.className = "hub-table";
       const table = element("table", "");
       const head = element("tr", "");
-      for (const field of ["Control", "Workload", "Status", "Evidence and limitations"])
-        head.append(element("th", field));
+      for (const field of ["Control", "Workload", "Status", "Evidence and limitations", "Reference"]) {
+        const heading = element("th", field);
+        heading.scope = "col";
+        head.append(heading);
+      }
       table.append(head);
       for (const f of report.findings) {
         const row = element("tr", "");
-        for (const value of [f.title, f.workload, f.status, f.detail])
+        for (const value of [f.title, f.workload, statusLabels[f.status] || f.status, f.detail])
           row.append(element("td", value));
+        const refCell = element("td", "");
+        try {
+          const reference = new URL(f.reference);
+          if (reference.origin === "https://learn.microsoft.com") {
+            const link = element("a", "Microsoft Learn: " + f.title);
+            link.href = reference.href;
+            link.target = "_blank";
+            link.rel = "noopener noreferrer";
+            refCell.append(link);
+          }
+        } catch {}
+        row.append(refCell);
         table.append(row);
       }
       tableBox.append(table);

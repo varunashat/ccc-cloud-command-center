@@ -5,6 +5,20 @@ sections. Each section is {complete: bool, items: [...]}; complete means the
 operator asserts that all matching records in the export scope were included.
 IDs are required for de-duplication, not returned in the report. This module
 never calls Microsoft services or treats the input as verified tenant evidence.
+
+The optional Conditional Access grant_controls object summarizes the export's
+known explicit grant controls (AND/OR, MFA, authentication strength, and
+whether any other controls exist). Omit it unless all grant alternatives are
+known; for a known missing grant object, set both auth flags and other_controls
+to false and use a null operator. An authentication strength flag indicates a
+requirement of that type, not what methods the strength allows.
+
+The optional user_scope object captures selectors, not resolved identities.
+Use all_users for the Graph All sentinel; exclude special values such as None
+or GuestsOrExternalUsers from direct user counts. Guest/external selectors are
+flags. Count explicit distinct selectors per policy and side; do not resolve
+groups into users. Omit user_scope unless all its fields are known. Omitting
+either optional object is valid and preserves the original v1 evidence format.
 """
 from collections import Counter
 from datetime import datetime
@@ -12,6 +26,10 @@ from uuid import UUID
 
 
 CA = "https://learn.microsoft.com/en-us/graph/api/resources/conditionalaccesspolicy?view=graph-rest-1.0"
+CA_GRANTS = "https://learn.microsoft.com/en-us/graph/api/resources/conditionalaccessgrantcontrols?view=graph-rest-1.0"
+CA_USERS = "https://learn.microsoft.com/en-us/graph/api/resources/conditionalaccessusers?view=graph-rest-1.0"
+CA_STATES = {"enabled", "disabled", "enabledforreportingbutnotenforced"}
+CA_SCOPE_COUNTS = ("users", "groups", "roles")
 INTUNE = "https://learn.microsoft.com/en-us/intune/device-management/reports/ref-graph-available-reports"
 MDE = "https://learn.microsoft.com/en-us/defender-endpoint/api/get-machines"
 MAX_ITEMS = 10000
@@ -42,7 +60,7 @@ def _section(evidence, key):
     for row in rows:
         wanted = {"id"}
         if key == "conditional_access":
-            wanted.add("state")
+            wanted.update(("state", "grant_controls", "user_scope"))
         elif key == "defender_devices":
             wanted.add("onboarding_status")
         if not isinstance(row, dict) or "id" not in row or row.keys() - wanted:
@@ -53,7 +71,104 @@ def _section(evidence, key):
         if identity.casefold() in ids:
             raise ValueError(f"{key} contains duplicate record IDs.")
         ids.add(identity.casefold())
+        if key == "conditional_access":
+            _validate_ca_config(row)
     return complete, rows
+
+
+def _validate_ca_config(row):
+    if "grant_controls" in row:
+        grant = row["grant_controls"]
+        flags = {"mfa", "authentication_strength", "other_controls"}
+        if (
+            not isinstance(grant, dict)
+            or set(grant) != {"operator", *flags}
+            or any(type(grant[key]) is not bool for key in flags)
+            or grant["operator"] not in ("AND", "OR", None)
+            or (grant["operator"] is None and any(grant[key] for key in flags))
+        ):
+            raise ValueError("Conditional Access grant_controls requires a valid operator and three boolean flags.")
+    if "user_scope" in row:
+        scope = row["user_scope"]
+        if not isinstance(scope, dict) or set(scope) != {"include", "exclude"}:
+            raise ValueError("Conditional Access user_scope requires complete include and exclude selectors.")
+        for side in ("include", "exclude"):
+            values = scope[side]
+            flags = {"guest_or_external"} | ({"all_users"} if side == "include" else set())
+            if (
+                not isinstance(values, dict)
+                or set(values) != {*CA_SCOPE_COUNTS, *flags}
+                or any(type(values[key]) is not bool for key in flags)
+                or any(type(values[key]) is not int or not 0 <= values[key] <= 1000000
+                       for key in CA_SCOPE_COUNTS)
+            ):
+                raise ValueError("Conditional Access user_scope selectors require booleans and bounded nonnegative counts.")
+
+
+def _ca_config_findings(rows, complete):
+    """Determine inventory observations, never effective sign-in coverage."""
+    rows = rows or []
+    counts = _count_states(rows, "state", CA_STATES)
+    enabled = [row for row in rows
+               if isinstance(row.get("state"), str) and row["state"].strip().casefold() == "enabled"]
+    grant_rows = [row["grant_controls"] for row in enabled if "grant_controls" in row]
+    report_only_auth = sum(
+        row.get("grant_controls", {}).get("mfa", False)
+        or row.get("grant_controls", {}).get("authentication_strength", False)
+        for row in rows
+        if isinstance(row.get("state"), str)
+        and row["state"].strip().casefold() == "enabledforreportingbutnotenforced"
+    )
+    mfa = sum(g["mfa"] for g in grant_rows)
+    strength = sum(g["authentication_strength"] for g in grant_rows)
+    optional = sum(
+        (g["mfa"] or g["authentication_strength"]) and g["operator"] == "OR" and g["other_controls"]
+        for g in grant_rows
+    )
+    required = sum(bool(g["mfa"] or g["authentication_strength"]) for g in grant_rows) - optional
+    grant_detail = (
+        f"{len(grant_rows)} of {len(enabled)} known enabled policies have grant details. "
+        f"{mfa} specify MFA; {strength} specify authentication strength. "
+        f"{required} require at least one of these controls when the policy applies. "
+        f"{optional} allow another grant option through OR. "
+        f"{report_only_auth} report-only policies show one of these controls and are not counted as enabled. "
+    )
+    if not complete or counts["unknown"] or not enabled or len(grant_rows) < len(enabled):
+        grant_status = "not_assessed"
+        grant_detail += "Insufficient enabled-policy evidence for a scope-wide conclusion. "
+    elif not required:
+        grant_status = "gap"
+        grant_detail += "No enabled policy in the supplied scope requires either control. "
+    else:
+        grant_status = "observed"
+    grant_detail += "This is policy configuration, not proof of MFA use or phishing-resistant methods."
+
+    scopes = [row["user_scope"] for row in enabled if "user_scope" in row]
+    include_all = sum(scope["include"]["all_users"] for scope in scopes)
+    guest_include = sum(scope["include"]["guest_or_external"] for scope in scopes)
+    guest_exclude = sum(scope["exclude"]["guest_or_external"] for scope in scopes)
+    any_exclude = sum(
+        scope["exclude"]["guest_or_external"] or any(scope["exclude"][key] for key in CA_SCOPE_COUNTS)
+        for scope in scopes
+    )
+
+    def scope_counts(side):
+        return ", ".join(f"{sum(scope[side][key] for scope in scopes)} {key}" for key in CA_SCOPE_COUNTS)
+
+    scope_detail = (
+        f"{len(scopes)} of {len(enabled)} known enabled policies have identity scope details. "
+        f"{include_all} include all users as a selector; {guest_include} include a guest/external selector. "
+        f"{any_exclude} configure an identity exclusion; {guest_exclude} exclude a guest/external selector. "
+        f"Direct selectors across these policies: included ({scope_counts('include')}); "
+        f"excluded ({scope_counts('exclude')}). "
+        "Counts are policy references, not unique identities. Group membership, apps, "
+        "other conditions, and effective sign-in coverage were not assessed."
+    )
+    scope_status = (
+        "observed" if complete and not counts["unknown"] and enabled and len(scopes) == len(enabled)
+        else "not_assessed"
+    )
+    return grant_status, grant_detail, scope_status, scope_detail
 
 
 def _base(evidence):
@@ -97,7 +212,7 @@ def _assess(evidence, *, synthetic):
     if rows is None:
         ca_status, ca_detail = "not_assessed", "No Conditional Access inventory supplied."
     else:
-        counts = _count_states(rows, "state", {"enabled", "disabled", "enabledforreportingbutnotenforced"})
+        counts = _count_states(rows, "state", CA_STATES)
         ca_detail = (
             f"{counts['enabled']} enabled, {counts['enabledforreportingbutnotenforced']} report-only, "
             f"{counts['disabled']} disabled, {counts['unknown']} unknown in supplied scope. "
@@ -110,10 +225,13 @@ def _assess(evidence, *, synthetic):
             ca_detail += "No enabled Conditional Access policy was found in this complete export scope."
         else:
             ca_status = "observed"
-            ca_detail += "Policy targeting, exclusions, and sign-in outcomes have not been verified."
+            ca_detail += "Effective targeting and sign-in outcomes have not been verified."
     add("ENTRA-CA-01", "Entra ID", "Conditional Access policy states", ca_status, ca_detail, CA)
     add("ENTRA-CA-02", "Entra ID", "Effective Conditional Access coverage", "not_assessed",
-        "Need policy targeting, exclusions, identities, and sign-in evidence to assess coverage.", CA)
+        "Need resolved identities, group membership, application/condition targeting, and sign-in evidence.", CA)
+    grant_status, grant_detail, scope_status, scope_detail = _ca_config_findings(rows, complete)
+    add("ENTRA-CA-03", "Entra ID", "MFA and authentication strength configuration", grant_status, grant_detail, CA_GRANTS)
+    add("ENTRA-CA-04", "Entra ID", "Configured identity inclusions and exclusions", scope_status, scope_detail, CA_USERS)
 
     for key, control, label in (
         ("intune_compliance_policies", "INTUNE-01", "Intune compliance policies"),
@@ -192,7 +310,16 @@ def sample_evidence():
         "schema_version": 1,
         "tenant_id": "00000000-0000-4000-8000-000000000001",
         "captured_at": "2026-01-01T00:00:00Z",
-        "conditional_access": {"complete": True, "items": [{"id": "policy-1", "state": "enabled"}]},
+        "conditional_access": {"complete": True, "items": [{
+            "id": "policy-1", "state": "enabled",
+            "grant_controls": {
+                "operator": "AND", "mfa": False, "authentication_strength": True, "other_controls": False,
+            },
+            "user_scope": {
+                "include": {"all_users": True, "users": 0, "groups": 0, "roles": 0, "guest_or_external": False},
+                "exclude": {"users": 1, "groups": 0, "roles": 0, "guest_or_external": False},
+            },
+        }]},
         "intune_compliance_policies": {"complete": True, "items": [{"id": "compliance-1"}]},
         "intune_configuration_profiles": {"complete": True, "items": [{"id": "profile-1"}]},
         "defender_devices": {

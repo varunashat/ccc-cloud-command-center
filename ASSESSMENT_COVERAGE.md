@@ -4,7 +4,7 @@ This matrix tracks evidence collected by the application, not certification or v
 
 | Assessment | Control or evidence | Batch 1 status | Next step or limitation |
 | --- | --- | --- | --- |
-| Modern Workspace | Conditional Access enabled, disabled and report-only policy states | Implemented for normalized evidence | Add consented Graph collection, policy assignments, exclusions and sign-in evidence. A configured policy does not prove MFA enforcement. |
+| Modern Workspace | Conditional Access states, MFA/authentication strength grant controls and identity selector/exclusion counts | Implemented for normalized evidence | Add consented Graph collection and separately authorized sign-in evidence. Selector references are not unique users, and configuration does not prove enforcement. |
 | Modern Workspace | Intune compliance and configuration policy inventory | Implemented for normalized evidence | Validate workload roles, assignments, device status and licensing; configuration inventory is not device compliance. |
 | Modern Workspace | Defender for Endpoint onboarding states | Implemented for normalized evidence | Add supported read-only API collection and reconcile with in-scope inventory before calculating coverage. |
 | Modern Workspace | PIM, privileged roles, guest and application access | Not assessed | Review least-privilege Graph permissions, eligible/active assignments and workload visibility. |
@@ -12,7 +12,7 @@ This matrix tracks evidence collected by the application, not certification or v
 | Modern Workspace | Microsoft 365 licensing and usage | Not assessed | Compare licensed capabilities, assignment and observed usage; separate missing data from no activity. |
 | Azure WAF | Front Door and Application Gateway policy inventory, observed state/mode and association evidence | Implemented in independent, read-only Azure Resource Graph workflow | Confirm effective per-route, per-domain, per-listener or per-path policy. Association evidence alone is not proof of request inspection. |
 | Azure WAF | Azure Firewall inventory, distinct from WAF | Implemented as separate inventory evidence in WAF report | Validate topology and route evidence before making a traffic-path claim. |
-| Azure WAF | Diagnostics, log ingestion and retention | Not assessed | Verify Azure Monitor diagnostic settings, then independently verify actual ingestion if workspace read access exists. |
+| Azure WAF | Azure Monitor diagnostic settings and configured destinations | Implemented for supported resources, with a per-run read limit | Configuration is distinct from ingestion. Verify actual logs, retention and destination health separately if scoped workspace access exists. |
 | Azure WAF | Managed rule versions, override rationale, custom rules, exclusions and public ingress coverage | Partially assessed; verify effective configuration | Inventory evidence is not effective enforcement. Extend policy evidence and assess documented exceptions without active probing. |
 | Azure WAF | Application Gateway for Containers, where in scope | Not assessed | Identify supported inventory and policy sources, and report unsupported visibility clearly. |
 
@@ -20,6 +20,6 @@ This matrix tracks evidence collected by the application, not certification or v
 
 Microsoft references: [Zero Trust assessment overview](https://learn.microsoft.com/en-us/security/zero-trust/assessment/overview), [Entra role limitations](https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/permissions-reference#global-reader), [Azure WAF security guidance](https://learn.microsoft.com/en-us/azure/web-application-firewall/secure-web-application-firewall), [Front Door WAF logging](https://learn.microsoft.com/en-us/azure/web-application-firewall/afds/waf-front-door-monitor).
 
-Next batch: confirm live WAF inventory with a scoped Azure session, then add diagnostic configuration evidence separately from ingestion evidence. For Modern Workspace, start a permission and licensing feasibility pass for read-only Conditional Access collection before adding unattended collection.
+Next step: confirm diagnostic configuration against one authorized test subscription, then validate log ingestion separately. For Modern Workspace, use the [live access checklist](MODERN_WORKSPACE_LIVE_ACCESS.md) to validate permissions with one identified, customer-approved tenant before connecting Graph.
 
 The [Modern Workspace security control catalog](MODERN_WORKSPACE_SECURITY_CATALOG.md) is the detailed implementation and evidence baseline for the Microsoft 365 side of future batches.

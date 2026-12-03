@@ -51,11 +51,19 @@ class ModernWorkspaceHttpTest(unittest.TestCase):
         self.assertEqual(headers["Cache-Control"], "no-store")
         sample = json.loads(body)
         self.assertEqual(sample["report"]["mode"], "synthetic_sample")
+        template_policy = sample["template"]["conditional_access"]["items"][0]
+        self.assertIn("grant_controls", template_policy)
+        self.assertIn("user_scope", template_policy)
         code, _, body = self.request(endpoint, {"evidence": sample["template"]})
         self.assertEqual(code, 200)
         report = json.loads(body)["report"]
         self.assertTrue(report["findings"])
         self.assertEqual(report["mode"], "supplied_evidence")
+        checks = {finding["id"]: finding for finding in report["findings"]}
+        for control in ("ENTRA-CA-03", "ENTRA-CA-04"):
+            self.assertIn(control, checks)
+            self.assertNotEqual(checks[control]["status"], "not_assessed")
+        self.assertEqual(checks["ENTRA-CA-02"]["status"], "not_assessed")
 
     def test_rejects_unauthorized_and_invalid_requests(self):
         endpoint = "/api/modern-workspace-assessment"
