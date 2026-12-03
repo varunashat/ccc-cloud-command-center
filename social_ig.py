@@ -34,7 +34,7 @@ import uuid
 from pathlib import Path
 
 LOCK = threading.RLock()
-GRAPH = 'https://graph.instagram.com/v23.0'
+GRAPH = os.environ.get('CCC_IG_GRAPH', 'https://graph.facebook.com/v23.0')  # unified login / system-user token; use https://graph.instagram.com/v23.0 for legacy Instagram-login tokens
 MAX_BODY = 60_000_000
 SECRET_NAME = 'ccc-instagram-credentials'
 PID = re.compile(r'^[a-f0-9]{12}$')
@@ -178,10 +178,10 @@ def kv_delete():
 def connect(body):
     uid, token = str(body.get('user_id') or '').strip(), str(body.get('token') or '').strip()
     if not re.fullmatch(r'\d{5,25}', uid):
-        raise ValueError('The Instagram user id is the long number printed by "autogram auth instagram" or shown under API setup in the Meta app.')
+        raise ValueError('The Instagram user id is the long number shown next to the account under "Generate access tokens" in the Meta app.')
     if len(token) < 30 or re.search(r'\s', token):
         raise ValueError('That does not look like an Instagram access token.')
-    me = _http('GET', GRAPH + '/me?' + urllib.parse.urlencode({'fields': 'user_id,username', 'access_token': token}))
+    me = _http('GET', '%s/%s?%s' % (GRAPH, uid, urllib.parse.urlencode({'fields': 'username', 'access_token': token})))
     name = me.get('username') or ''
     kv_set({'user_id': uid, 'token': token, 'refreshed': iso(now()), 'username': name})
     s = settings()
@@ -209,6 +209,8 @@ def creds():
 
 def refresh_token_if_due(c=None):
     c = c or creds()
+    if not str(c.get('token', '')).startswith('IG'):
+        return c  # system-user tokens (EAA...) never expire and have no refresh endpoint
     age = now() - dt.datetime.fromisoformat(c.get('refreshed') or iso(now()))
     if age < dt.timedelta(days=TOKEN_REFRESH_DAYS):
         return c

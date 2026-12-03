@@ -30,7 +30,7 @@ def test_token_goes_to_key_vault_only_and_never_back(home, monkeypatch):
     calls = []
     def http(method, url, payload=None, headers=None, **k):
         calls.append((method, url, payload))
-        return {'username': 'mannukiduniyaa'} if 'graph.instagram.com' in url else {}
+        return {'username': 'mannukiduniyaa'} if 'graph.facebook.com' in url else {}
     monkeypatch.setattr(S, '_http', http)
     r = S.connect({'user_id': '17841400000000', 'token': TOKEN})
     assert r == {'ok': True, 'account': 'mannukiduniyaa'} and TOKEN not in json.dumps(r)
