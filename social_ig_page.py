@@ -34,6 +34,7 @@ button{background:var(--a);color:#fff;border:1px solid var(--a);border-radius:9p
 <label>What should the post be?</label><textarea id="ins" placeholder="Make something trending in AI. Or describe the picture you are uploading."></textarea>
 <div class="row"><div><label>Upload photo or video (JPEG, PNG, MP4, MOV)</label><input id="file" type="file" accept="image/jpeg,image/png,video/mp4,video/quicktime"></div></div>
 <label><input type="checkbox" id="vid"> Make an AI vertical video (Azure image model scenes with zoom and crossfade; billed to Azure)</label>
+<label><input type="checkbox" id="pic"> Make an AI picture (Azure image model; billed to Azure)</label>
 <button id="go">Create draft</button><span class="note" id="busy"></span><div class="err" id="gerr"></div>
 <p class="note">Trend notes come from a web search when your Foundry supports it; otherwise the model suggests ideas from its own knowledge and the draft says so.</p></div>
 </div>
@@ -86,7 +87,7 @@ $('#disc').onclick=async()=>{if(confirm('Remove the stored Instagram credentials
 $('#save').onclick=async()=>{$('#serr').textContent='';try{await api('settings',{mode:$('#mode').value,window:$('#win').value,timezone:$('#tz').value,max_per_day:+$('#mpd').value,clips:+$('#clips').value,daily_video_cap:+$('#cap').value});if($('#mode').value==='auto')alert('Autopilot is ON: new drafts are approved automatically and posted without asking.');await load()}catch(e){$('#serr').textContent=e.message}};
 $('#go').onclick=async()=>{$('#gerr').textContent='';$('#go').disabled=true;$('#busy').textContent='Working...';try{const f=$('#file').files[0];
  if(f){const data=await new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result);r.onerror=rej;r.readAsDataURL(f)});await api('upload',{data:data,instruction:$('#ins').value});$('#file').value=''}
- else await api('studio',{instruction:$('#ins').value,video:$('#vid').checked});
+ else await api('studio',{instruction:$('#ins').value,video:$('#vid').checked,picture:$('#pic').checked});
  $('#ins').value='';await load()}catch(e){$('#gerr').textContent=e.message}$('#go').disabled=false;$('#busy').textContent=''};
 load().catch(e=>{$('#gerr').textContent=e.message});
 </script></div></body></html>"""

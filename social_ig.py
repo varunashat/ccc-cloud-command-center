@@ -369,9 +369,12 @@ def studio(user, body):
         raise ValueError('Type what you want, for example "make something trending in AI".')
     copy = make_copy(instruction)
     want_video = bool(body.get('video'))
+    want_picture = bool(body.get('picture')) and not want_video
+    if want_picture and not env('CCC_IMAGE_DEPLOYMENT'):
+        raise ValueError('AI pictures need the Azure image model (CCC_IMAGE_DEPLOYMENT).')
     if want_video and not video_provider():
         raise ValueError('AI video needs the Azure image model and ffmpeg (see the chips at the top of this page). You can still upload a photo and use Make video from photo.')
-    post = _new_post('reel' if want_video else 'image', 'generated', copy, [], ai_generated=True, status='generating' if want_video else 'draft')
+    post = _new_post('reel' if want_video else 'image', 'generated', copy, [], ai_generated=True, status='generating' if (want_video or want_picture) else 'draft')
     with LOCK:
         rows = posts()
         rows.append(post)
@@ -379,10 +382,32 @@ def studio(user, body):
     log('draft', post['id'])
     if want_video:
         threading.Thread(target=generate_video, args=(post['id'],), daemon=True).start()
+    elif want_picture:
+        threading.Thread(target=generate_picture, args=(post['id'], instruction), daemon=True).start()
     else:
         post['error'] = 'Text-only draft: attach an image or ask for video before approving.'
         _patch(post['id'], error=post['error'])
     return post
+
+
+def generate_picture(pid, instruction):
+    try:
+        p = _find(posts(), pid)
+        prompt = (p.get('video_prompt') or p.get('idea') or instruction) + ' Vertical social-media photo, vivid, high quality, no text, no logos, no real people.'
+        raw = azure_image(prompt)
+        if raw[:8] == b'\x89PNG\r\n\x1a\n':
+            raw = to_jpeg(raw)
+        name = pid + '.jpg'
+        (root() / 'media' / name).write_bytes(raw)
+        c = float(env('CCC_IMAGE_USD_EACH') or 0)
+        log('picture', pid, cost=c)
+        _patch(pid, media=[name], status='draft', cost_usd=round(c, 2), error='')
+        if settings()['mode'] == 'auto':
+            approve(pid)
+    except Exception as e:
+        logging.exception('picture generation failed')
+        log('picture-failed', pid, error=e)
+        _patch(pid, status='draft', error='Picture failed: %s. You can try again or upload your own photo.' % str(e)[:200])
 
 
 def _patch(pid, **kw):
