@@ -28,11 +28,14 @@ button{background:var(--a);color:#fff;border:1px solid var(--a);border-radius:9p
 <p class="note">The user id and token are stored only in Azure Key Vault and are never shown again. Create them in the Meta app (Instagram API setup) yourself, then paste them here.</p>
 <label>Instagram user id</label><input id="uid" inputmode="numeric" autocomplete="off">
 <label>Long-lived access token</label><input id="tok" type="password" autocomplete="off">
-<button id="conn">Save to Key Vault</button><button class="s" id="disc">Disconnect</button><div class="err" id="cerr"></div></div>
+<button id="conn">Save to Key Vault</button><button class="s" id="disc">Disconnect</button><div class="err" id="cerr"></div>
+<h2 style="margin-top:18px">Video provider</h2>
+<p class="note">AI video uses Google Gemini Omni Flash (Sora 2 is retired on Azure; Veo 3.1 preview was shut down by Google). Paste a Gemini API key; it is stored only in Azure Key Vault. Without a key, "Make video from photo" still works with a free zoom effect.</p>
+<label>Gemini API key</label><input id="gk" type="password" autocomplete="off"><button id="gsave">Save key to Key Vault</button><div class="err" id="gerr2"></div></div>
 <div class="card"><h2>2. Studio</h2>
 <label>What should the post be?</label><textarea id="ins" placeholder="Make something trending in AI. Or describe the picture you are uploading."></textarea>
 <div class="row"><div><label>Upload photo or video (JPEG, PNG, MP4, MOV)</label><input id="file" type="file" accept="image/jpeg,image/png,video/mp4,video/quicktime"></div></div>
-<label><input type="checkbox" id="vid"> Make a vertical video with Sora 2 (costs money, about 12 seconds per clip)</label>
+<label><input type="checkbox" id="vid"> Make an AI vertical video from my description (needs the Gemini key; costs money)</label>
 <button id="go">Create draft</button><span class="note" id="busy"></span><div class="err" id="gerr"></div>
 <p class="note">Trend notes come from a web search when your Foundry supports it; otherwise the model suggests ideas from its own knowledge and the draft says so.</p></div>
 </div>
@@ -40,7 +43,7 @@ button{background:var(--a);color:#fff;border:1px solid var(--a);border-radius:9p
 <div><label>Mode</label><select id="mode"><option value="approve">Approve before posting</option><option value="auto">Autopilot (posts without asking)</option></select></div>
 <div><label>Window (24h)</label><input id="win"></div><div><label>Timezone</label><input id="tz"></div>
 <div><label>Max posts per day</label><input id="mpd" type="number" min="1" max="10"></div>
-<div><label>Clips per video (12 s each)</label><input id="clips" type="number" min="1" max="5"></div>
+<div><label>Clips per AI video</label><input id="clips" type="number" min="1" max="5"></div>
 <div><label>Max clips per day</label><input id="cap" type="number" min="0" max="20"></div></div>
 <button id="save">Save settings</button><span class="note" id="spent"></span><div class="err" id="serr"></div></div>
 <div class="card" style="margin-bottom:16px"><h2>4. Queue</h2><div class="posts" id="posts"></div></div>
@@ -50,10 +53,10 @@ const $=s=>document.querySelector(s);
 async function api(p,b){const r=await fetch('/social/api/'+p,{method:b===undefined?'GET':'POST',headers:{'Content-Type':'application/json'},body:b===undefined?undefined:JSON.stringify(b)});let d={};try{d=await r.json()}catch(e){}if(!r.ok)throw new Error(d.error||'Request failed');return d}
 function el(t,txt,cls){const e=document.createElement(t);if(txt!==undefined)e.textContent=txt;if(cls)e.className=cls;return e}
 function chip(t,ok){const c=el('span',t,'chip '+(ok?'ok':'no'));$('#chips').append(c)}
-let timer;
-async function load(){const s=await api('state');
+let timer,CFG={};
+async function load(){const s=await api('state');CFG=s.config;
  $('#acct').textContent=s.settings.account?'@'+s.settings.account:'not connected';
- $('#chips').replaceChildren();chip('Key Vault '+(s.config.keyvault?'set':'not set'),s.config.keyvault);chip('Blob storage '+(s.config.storage?'set':'not set'),s.config.storage);chip('AI captions '+(s.config.ai?'ready':'not configured'),s.config.ai);chip('Sora '+(s.config.sora?'ready':'not deployed'),s.config.sora);chip('Account '+(s.config.connected?'connected':'not connected'),s.config.connected);
+ $('#chips').replaceChildren();chip('Key Vault '+(s.config.keyvault?'set':'not set'),s.config.keyvault);chip('Blob storage '+(s.config.storage?'set':'not set'),s.config.storage);chip('AI captions '+(s.config.ai?'ready':'not configured'),s.config.ai);chip('AI video '+(s.config.video?('ready ('+s.config.video+')'):'needs Gemini key'),!!s.config.video);chip('Photo to video (free) '+(s.config.ffmpeg?'ready':'needs ffmpeg'),s.config.ffmpeg);chip('Account '+(s.config.connected?'connected':'not connected'),s.config.connected);
  const st=s.settings;if(!document.activeElement||!['INPUT','SELECT'].includes(document.activeElement.tagName)){$('#mode').value=st.mode;$('#win').value=st.window;$('#tz').value=st.timezone;$('#mpd').value=st.max_per_day;$('#clips').value=st.clips;$('#cap').value=st.daily_video_cap}
  $('#spent').textContent='Estimated video spend so far: $'+s.spent_usd;
  const box=$('#posts');box.replaceChildren();if(!s.posts.length)box.append(el('p','No posts yet. Create a draft in the Studio.','note'));
@@ -75,11 +78,13 @@ function card(p){const c=el('div','','post');
  const run=(label,cls,fn,disabled)=>{const b=el('button',label,cls);b.disabled=!!disabled;b.onclick=async()=>{b.disabled=true;try{await fn()}catch(e){alert(e.message)}load()};row.append(b)};
  const edited=()=>({id:p.id,caption:cap.value,hashtags:tg.value.split(/[\s,]+/).map(t=>t.replace(/^#/,'')).filter(Boolean)});
  run('Save text','s',()=>api('edit',edited()));
+ if(p.kind==='image'&&p.media.length&&['draft','failed'].includes(p.status)){run('Make video from photo (free zoom)','s',()=>api('animate',{id:p.id,mode:'zoom'}));if(CFG.video==='gemini')run('Make AI video from photo','s',()=>api('animate',{id:p.id,mode:'ai'}))}
  if(['draft','failed'].includes(p.status))run('Approve','',async()=>{await api('edit',edited());await api('approve',{id:p.id})},!p.media.length);
  if(['draft','approved','failed'].includes(p.status))run('Publish now','s',async()=>{if(confirm('Post this to Instagram now?')){await api('edit',edited());await api('publish-now',{id:p.id})}},!p.media.length);
  if(p.status!=='publishing')run('Delete','d',async()=>{if(confirm('Delete this post?'))await api('delete',{id:p.id})});
  c.append(row);return c}
 $('#conn').onclick=async()=>{$('#cerr').textContent='';try{const r=await api('connect',{user_id:$('#uid').value,token:$('#tok').value});$('#tok').value='';$('#uid').value='';$('#cerr').textContent='';await load()}catch(e){$('#cerr').textContent=e.message}};
+$('#gsave').onclick=async()=>{$('#gerr2').textContent='';try{await api('video-key',{key:$('#gk').value});$('#gk').value='';await load()}catch(e){$('#gerr2').textContent=e.message}};
 $('#disc').onclick=async()=>{if(confirm('Remove the stored Instagram credentials from Key Vault?')){try{await api('disconnect',{});await load()}catch(e){$('#cerr').textContent=e.message}}};
 $('#save').onclick=async()=>{$('#serr').textContent='';try{await api('settings',{mode:$('#mode').value,window:$('#win').value,timezone:$('#tz').value,max_per_day:+$('#mpd').value,clips:+$('#clips').value,daily_video_cap:+$('#cap').value});if($('#mode').value==='auto')alert('Autopilot is ON: new drafts are approved automatically and posted without asking.');await load()}catch(e){$('#serr').textContent=e.message}};
 $('#go').onclick=async()=>{$('#gerr').textContent='';$('#go').disabled=true;$('#busy').textContent='Working...';try{const f=$('#file').files[0];

@@ -233,3 +233,55 @@ def test_parse_json_rejects_garbage():
     with pytest.raises(ValueError):
         S.parse_json('no json here')
     assert S.parse_json('Sure! {"caption":"a","hashtags":["x"]}')['hashtags'] == ['x']
+
+
+def test_gemini_key_goes_to_vault_and_enables_video(monkeypatch):
+    store = {}
+    def http(method, url, payload=None, headers=None, **k):
+        if method == 'PUT':
+            store['put'] = (url, payload)
+            return {}
+        if method == 'GET' and 'secrets/' in url:
+            if 'put' not in store:
+                raise RuntimeError('HTTP 404 from kv')
+            return {'value': store['put'][1]['value']}
+        return {}
+    monkeypatch.setattr(S, '_http', http)
+    assert S.video_provider() == ''
+    with pytest.raises(ValueError):
+        S.connect_video({'key': 'short'})
+    S.connect_video({'key': 'AIza' + 'k' * 36})
+    assert 'ccc-gemini-api-key' in store['put'][0] and S.video_provider() == 'gemini'
+    assert 'AIza' not in json.dumps(S.state())
+
+
+def test_gemini_video_uri_delivery_and_image_to_video(monkeypatch):
+    calls = []
+    def http(method, url, payload=None, headers=None, **k):
+        calls.append((method, url, payload))
+        if url.endswith('/interactions'):
+            return {'steps': [{'type': 'model_output', 'content': [{'type': 'video', 'uri': 'https://generativelanguage.googleapis.com/v1beta/files/abc123'}]}]}
+        if url.endswith('/files/abc123'):
+            return {'state': 'ACTIVE'}
+        return b'\x00\x00\x00\x18ftypmp42'
+    monkeypatch.setattr(S, '_http', http)
+    monkeypatch.setattr(S, 'gemini_key', lambda: 'k' * 30)
+    out = S.gemini_video('slow zoom', PNG, 'image/png')
+    assert out[4:8] == b'ftyp'
+    body = calls[0][2]
+    assert body['generation_config']['video_config']['task'] == 'image_to_video'
+    assert body['response_format']['aspect_ratio'] == '9:16' and body['input'][0]['type'] == 'image'
+    assert calls[0][1].endswith('/interactions') and 'key' not in calls[0][1]
+
+
+def test_free_zoom_video_from_photo(home, monkeypatch):
+    import shutil, subprocess
+    if not shutil.which('ffmpeg'):
+        pytest.skip('ffmpeg not installed here')
+    jpg = home / 'p.jpg'
+    subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=640x480', '-frames:v', '1', str(jpg)], check=True)
+    fake_chat(monkeypatch)
+    p = S.add_media('u', {'data': data_url(jpg.read_bytes(), 'image/jpeg'), 'instruction': 'x'})
+    S._animate_job(p['id'], S.root() / 'media' / p['media'][0], False)
+    q = S._find(S.posts(), p['id'])
+    assert q['kind'] == 'reel' and q['media'][0].endswith('_v.mp4') and (S.root() / 'media' / q['media'][0]).stat().st_size > 1000 and q['status'] == 'draft'
