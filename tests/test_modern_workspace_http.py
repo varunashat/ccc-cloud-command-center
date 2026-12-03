@@ -1,0 +1,70 @@
+"""Exercise the hosted dashboard and evidence endpoint without a tenant."""
+import json
+import os
+import threading
+import unittest
+from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
+from unittest.mock import patch
+
+import app
+import server_app
+
+
+class ModernWorkspaceHttpTest(unittest.TestCase):
+    def setUp(self):
+        env = patch.dict(os.environ, {
+            "CCC_SECRET": "synthetic-http-test-secret-never-for-production",
+            "CCC_ALLOWED_USERS": "assessment-test@example.invalid",
+        })
+        env.start()
+        self.addCleanup(env.stop)
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), server_app.Handler)
+        self.addCleanup(self.server.server_close)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.shutdown)
+        self.cookie = "ccc_session=" + server_app.make_session("assessment-test@example.invalid")
+
+    def request(self, path, payload=None, authenticated=True, **headers):
+        client = HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+        try:
+            if authenticated:
+                headers.setdefault("Cookie", self.cookie)
+                headers.setdefault("X-Local-Token", app.TOKEN)
+            data = None if payload is None else json.dumps(payload)
+            if data is not None:
+                headers["Content-Type"] = "application/json"
+            client.request("POST" if data is not None else "GET", path, data, headers)
+            response = client.getresponse()
+            return response.status, dict(response.getheaders()), response.read().decode()
+        finally:
+            client.close()
+
+    def test_page_to_sample_and_report(self):
+        code, _, page = self.request("/")
+        self.assertEqual(code, 200)
+        self.assertIn("#hub-modern-workspace", page)
+        self.assertIn("#hub-waf", page)
+        endpoint = "/api/modern-workspace-assessment"
+        code, headers, body = self.request(endpoint, {"sample": True})
+        self.assertEqual(code, 200)
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        sample = json.loads(body)
+        self.assertEqual(sample["report"]["mode"], "synthetic_sample")
+        code, _, body = self.request(endpoint, {"evidence": sample["template"]})
+        self.assertEqual(code, 200)
+        report = json.loads(body)["report"]
+        self.assertTrue(report["findings"])
+        self.assertEqual(report["mode"], "supplied_evidence")
+
+    def test_rejects_unauthorized_and_invalid_requests(self):
+        endpoint = "/api/modern-workspace-assessment"
+        self.assertEqual(self.request(endpoint, {"sample": True}, authenticated=False)[0], 401)
+        self.assertEqual(self.request(endpoint, {"sample": True}, **{"X-Local-Token": "bad"})[0], 403)
+        self.assertEqual(self.request(endpoint, {"sample": True}, Origin="https://other.invalid")[0], 403)
+        self.assertEqual(self.request(endpoint, {"sample": True, "evidence": {}})[0], 400)
+        self.assertEqual(self.request(endpoint, {}, **{"Content-Length": str(1024 * 1024 + 1)})[0], 413)
+
+
+if __name__ == "__main__":
+    unittest.main()

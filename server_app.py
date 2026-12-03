@@ -23,6 +23,11 @@ import tam_proxy
 import supervisor
 import hub_jobs
 import hub_chat
+from modern_workspace_assessment import (
+    assess as assess_modern_workspace,
+    sample as modern_workspace_sample_report,
+    sample_evidence as modern_workspace_sample,
+)
 import live_workflow
 import weather_console
 
@@ -361,6 +366,23 @@ class Handler(app.Handler):
             return self._tam('POST')
         if self.headers.get('X-Local-Token') != app.TOKEN:
             return self.send(403, {'error': 'Invalid request'})
+        if self.path == '/api/modern-workspace-assessment':
+            try:
+                size = int(self.headers.get('Content-Length', '0'))
+                if not 0 < size <= 1024 * 1024:
+                    return self.send(413, {'error': 'Upload a normalized JSON file up to 1 MiB.'})
+                payload = json.loads(self.rfile.read(size))
+                if not isinstance(payload, dict) or set(payload) not in ({'evidence'}, {'sample'}):
+                    return self.send(400, {'error': 'Supply normalized assessment evidence or request the built-in sample.'})
+                if set(payload) == {'sample'}:
+                    if payload['sample'] is not True:
+                        return self.send(400, {'error': 'Invalid sample request.'})
+                    answer = {'template': modern_workspace_sample(), 'report': modern_workspace_sample_report()}
+                else:
+                    answer = {'report': assess_modern_workspace(payload['evidence'])}
+                return self.send_raw(200, json.dumps(answer).encode(), 'application/json; charset=utf-8', 'no-store')
+            except (ValueError, TypeError, RecursionError):
+                return self.send(400, {'error': 'Invalid evidence. Follow the sample schema and use authorized, minimized data.'})
         if self.path == '/api/supervisor':
             try:
                 size = int(self.headers.get('Content-Length', '0'))

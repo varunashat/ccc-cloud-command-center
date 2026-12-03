@@ -12,9 +12,10 @@ from pathlib import Path
 
 from discovery import azure_discovery as azure
 from supervisor import save, read
+import waf_assessment
 
 ROOT = Path(os.environ.get('CCC_STATE', '/state')) / 'assessment-hub-v1'
-WORKFLOWS = ('infrastructure', 'security', 'cost', 'modernization')
+WORKFLOWS = ('infrastructure', 'security', 'cost', 'modernization', 'waf')
 _LOCK = threading.Lock()
 
 
@@ -133,6 +134,19 @@ def collect(workflow, selected, call):
                 gaps.append(str(error))
                 sources.append({'source': 'Azure Cost Management', 'subscription': sub, 'status': 'unavailable'})
         gaps.append('Utilization metrics, reservation and Savings Plan eligibility require further evidence before savings can be calculated.')
+    elif workflow == 'waf':
+        try:
+            inventory = azure.rg_query(call, subs, waf_assessment.QUERY, tenant)
+        except ValueError as error:
+            gaps.extend([str(error), 'Azure WAF and Firewall configuration could not be collected.'])
+            sources.append({'source': 'Azure Resource Graph', 'status': 'unavailable'})
+        else:
+            rows, findings, gaps = waf_assessment.summarize(inventory, subs)
+            sources.append({'source': 'Azure Resource Graph', 'status': 'available' if rows else 'empty'})
+            sources.extend([
+                {'source': 'Azure Monitor diagnostic settings', 'status': 'not_assessed'},
+                {'source': 'Log Analytics WAF and Firewall telemetry', 'status': 'not_assessed'},
+            ])
     else:
         rows = azure.rg_query(call, subs, QUERIES[workflow], tenant)
         sources.append({'source': 'Azure Resource Graph', 'status': 'empty' if not rows else 'available'})
@@ -149,6 +163,8 @@ def collect(workflow, selected, call):
         else:
             gaps.append('Application runtime, installed software, inbound dependencies, data persistence and licensing need discovery before container or PaaS readiness can be determined.')
     status = 'partial' if any(s['status'] == 'unavailable' for s in sources) else ('available' if rows else 'empty')
+    if workflow == 'waf':
+        status = 'unavailable' if sources[0]['status'] == 'unavailable' else 'partial'
     return {'workflow': workflow, 'captured_at': now(), 'scope': selected, 'status': status,
             'rows': rows, 'findings': findings, 'gaps': gaps, 'sources': sources,
             'estimated_savings': None, 'period_days': 30 if workflow == 'cost' else None}

@@ -12,6 +12,10 @@
       "Security Assessment",
       "Defender assessments and configured network controls.",
     ],
+    "#hub-waf": [
+      "Azure WAF Assessment",
+      "Review Azure WAF policy and ingress configuration, with Azure Firewall reported separately.",
+    ],
     "#hub-cost": [
       "Cost Optimization",
       "Actual cost for the last 30 days and Azure Advisor evidence.",
@@ -19,6 +23,10 @@
     "#hub-modernization": [
       "Application Modernization",
       "VM platform evidence and application discovery requirements.",
+    ],
+    "#hub-modern-workspace": [
+      "Modern Workspace Assessment",
+      "Review authorized Microsoft 365 evidence without connecting or changing a tenant.",
     ],
     "#hub-deployment": [
       "Environment & Deployment",
@@ -28,6 +36,7 @@
   const labels = {
     infrastructure: "Infrastructure",
     security: "Security",
+    waf: "Azure WAF",
     cost: "Cost optimization",
     modernization: "Modernization",
   };
@@ -272,7 +281,7 @@
         `${section.status} · Captured ${new Date(section.captured_at).toLocaleString()}`,
       ),
     );
-    if (section.estimated_savings == null)
+    if (section.workflow !== "waf" && section.estimated_savings == null)
       parent.append(
         element(
           "p",
@@ -327,10 +336,87 @@
       parent.append(row);
     });
   }
+  function modernWorkspacePage() {
+    const panel = element("section", "");
+    panel.className = "panel";
+    panel.append(
+      element("h2", "Assess a normalized evidence file"),
+      element("p", "Use the sample JSON format. Upload only authorized configuration evidence. Use pseudonymous IDs only. Do not include secrets, document contents, names, email addresses, hostnames, or serial numbers. This assessment does not query the tenant or save the file or report."),
+    );
+    const label = element("label", "Evidence file (JSON, maximum 1 MiB)");
+    const file = document.createElement("input");
+    file.type = "file";
+    file.accept = ".json,application/json";
+    label.append(file);
+    panel.append(label);
+    const result = element("section", "");
+    result.setAttribute("aria-live", "polite");
+    const getResult = async (request) => {
+      const response = await fetch("/api/modern-workspace-assessment", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Local-Token": token },
+        body: JSON.stringify(request),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Assessment failed.");
+      return data;
+    };
+    control(panel, "Get sample evidence", async () => {
+      const { template } = await getResult({ sample: true });
+      const scratch = document.createElement("div");
+      download(scratch, "modern-workspace-sample.json", template);
+      scratch.querySelector("button").click();
+    });
+    control(panel, "Run synthetic example", async () => {
+      result.replaceChildren();
+      const { report } = await getResult({ sample: true });
+      renderReport(report);
+    });
+    control(panel, "Evaluate evidence", async () => {
+      result.replaceChildren();
+      const input = file.files[0];
+      if (!input || input.size > 1024 * 1024 - 64)
+        throw new Error("Select a JSON evidence file smaller than 1 MiB.");
+      let evidence;
+      try { evidence = JSON.parse(await input.text()); }
+      catch { throw new Error("The evidence file is not valid JSON."); }
+      const { report } = await getResult({ evidence });
+      renderReport(report);
+    });
+    function renderReport(report) {
+      result.append(
+        element("h2", "Evidence assessment results"),
+        element("p", report.coverage_note),
+        element("p", "Evidence mode: " + report.mode + " · Captured: " + report.captured_at),
+      );
+      const tableBox = element("div", "");
+      tableBox.className = "hub-table";
+      const table = element("table", "");
+      const head = element("tr", "");
+      for (const field of ["Control", "Workload", "Status", "Evidence and limitations"])
+        head.append(element("th", field));
+      table.append(head);
+      for (const f of report.findings) {
+        const row = element("tr", "");
+        for (const value of [f.title, f.workload, f.status, f.detail])
+          row.append(element("td", value));
+        table.append(row);
+      }
+      tableBox.append(table);
+      result.append(tableBox);
+      download(result, "modern-workspace-report.json", report);
+    }
+    panel.append(result);
+    content.append(panel);
+  }
   function render() {
     content.replaceChildren();
     const hash = location.hash;
     const workflow = Object.keys(labels).find((key) => hash === "#hub-" + key);
+    if (hash === "#hub-modern-workspace") {
+      modernWorkspacePage();
+      return;
+    }
     if (hash === "#hub-deployment") {
       deploymentPage();
       return;
@@ -360,6 +446,13 @@
         );
         cards.append(card);
       }
+      const workspace = element("section", "");
+      workspace.className = "panel";
+      workspace.append(element("h2", "Modern Workspace"));
+      const workspaceLink = element("a", "Open Microsoft 365 evidence assessment");
+      workspaceLink.href = "#hub-modern-workspace";
+      workspace.append(workspaceLink, element("p", "Evaluate authorized evidence without a live tenant connection."));
+      cards.append(workspace);
       content.append(cards);
       control(content, "Run all assessments", () => start(Object.keys(labels)));
     }
@@ -387,6 +480,7 @@
     }
   }
   async function load() {
+    if (location.hash === "#hub-modern-workspace") return;
     const seq = ++generation;
     const current = ready();
     const identity = JSON.stringify(current);
@@ -487,13 +581,18 @@
       restoreScope();
       return;
     }
-    moveScope();
+    const standalone = location.hash === "#hub-modern-workspace";
+    scopeBox.hidden = selectedLabel.hidden = standalone;
+    if (standalone) restoreScope();
+    else moveScope();
+    status.textContent = "";
     title.textContent = page[0];
     subtitle.textContent = page[1];
     document.title = page[0] + " · Cloud Command Center";
     shownJob = null;
     currentJobs = [];
     render();
+    if (standalone) return;
     load().catch((error) => {
       status.textContent = error.message;
     });
