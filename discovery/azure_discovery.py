@@ -877,9 +877,10 @@ def items_for_month(inventory, month_cost, month, storage_gb=None, include_arc_d
                     'arc_sql': lambda r: _rtype(r['resourceId']) == 'microsoft.azurearcdata/sqlserverinstances'}
     covered_rows = set(usage_rows)
     for x in extra:
-        for k, r in enumerate(month_cost):
-            if bill_covered[x['type']](r):
-                covered_rows.add(k)
+        rows = [k for k, r in enumerate(month_cost) if bill_covered[x['type']](r)]
+        covered_rows.update(rows)
+        if sum(1 for y in extra if y['type'] == x['type']) == 1:     # one line of that kind: it carries the whole billed amount
+            x['billed'] = round(sum(float(month_cost[k].get('cost') or 0) for k in rows) * to_month, 4)
     uncovered, no_calc, defaults = {}, {}, {}
     for k, r in enumerate(month_cost):
         if k in covered_rows or r['resourceId'] in covered or r['cost'] < 0.005:      # sub-cent rows are rounding, not a gap

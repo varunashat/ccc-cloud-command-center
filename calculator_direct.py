@@ -95,7 +95,11 @@ FIT = {'virtual-machines': ('hours', 744), 'app-service': ('hours', 744), 'mysql
        'event-hubs': ('hours', 744), 'ip-addresses': ('staticAddressHours', 744), 'private-link': ('privateEndpointHours', 744),
        'service-bus': ('messagingOperationsHours', 744), 'backup': ('backup', None), 'key-vault': ('operations', None),
        'virtual-network': ('vNet1Peering', None), 'load-balancer': ('dataProcessedUnits', None), 'monitor': ('dailyLogsIngested', None),
-       'storage': ('count', None), 'network-watcher': ('networkLogs', None), 'azure-sql-database': ('hours', 744)}
+       'storage': ('count', None), 'network-watcher': ('networkLogs', None), 'azure-sql-database': ('hours', 744),
+       'storage\\files': ('usedPaygStorageUnits', None), 'vpn-gateway': ('hours', 744), 'defender-for-cloud': ('serversPlan2Hours', 744),
+       'container-registry': ('days', 31), 'application-gateway': ('hours', 744), 'azure-firewall': ('hours', 744),
+       'azure-bastion': ('hours', 744), 'redis-cache': ('hours', 744), 'search': ('hours', 744), 'cosmos-db': ('hours', 744)}
+# A line whose field is missing in the calculator module is left as configured and shown as 'still different' in the report.
 
 
 def fit_field(slug, st):
