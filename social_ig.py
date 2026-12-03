@@ -59,11 +59,15 @@ def iso(t):
 
 # ------------------------------------------------------------------ state (no secrets)
 def root():
-    try:
-        import app
-        base = Path(app.ROOT)
-    except Exception:
-        base = Path(env('CCC_STATE') or '/tmp/ccc')
+    # CCC_STATE is the persistent volume; /app is replaced on every deploy, so state must not live there
+    if env('CCC_STATE'):
+        base = Path(env('CCC_STATE'))
+    else:
+        try:
+            import app
+            base = Path(app.ROOT)
+        except Exception:
+            base = Path('/tmp/ccc')
     p = Path(env('CCC_SOCIAL_DIR')) if env('CCC_SOCIAL_DIR') else base / 'social'
     (p / 'media').mkdir(parents=True, exist_ok=True)
     return p
@@ -287,6 +291,17 @@ def _decode(data_url):
     return m.group(1), base64.b64decode(m.group(2))
 
 
+def ffmpeg_bin():
+    w = shutil.which('ffmpeg')
+    if w:
+        return w
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return ''
+
+
 def to_jpeg(raw):
     try:
         from PIL import Image
@@ -297,13 +312,13 @@ def to_jpeg(raw):
         return buf.getvalue()
     except ImportError:
         pass
-    if not shutil.which('ffmpeg'):
+    if not ffmpeg_bin():
         raise ValueError('PNG needs converting to JPEG (Instagram requires JPEG) but no converter is installed. Upload a JPEG.')
     import tempfile
     with tempfile.TemporaryDirectory() as d:
         src, dst = Path(d) / 'in.png', Path(d) / 'out.jpg'
         src.write_bytes(raw)
-        subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-i', str(src), '-q:v', '2', str(dst)], check=True, timeout=60)
+        subprocess.run([ffmpeg_bin(), '-y', '-loglevel', 'error', '-i', str(src), '-q:v', '2', str(dst)], check=True, timeout=60)
         return dst.read_bytes()
 
 
@@ -393,7 +408,7 @@ def spent_today_clips():
 
 
 def image_ready():
-    return bool(env('CCC_IMAGE_DEPLOYMENT')) and bool(shutil.which('ffmpeg'))
+    return bool(env('CCC_IMAGE_DEPLOYMENT')) and bool(ffmpeg_bin())
 
 
 def video_provider():
@@ -442,7 +457,7 @@ def join_clips(clips, out, fade=0.6):
     if len(clips) == 1:
         shutil.copy(clips[0], out)
         return
-    cmd = ['ffmpeg', '-y', '-loglevel', 'error']
+    cmd = [ffmpeg_bin(), '-y', '-loglevel', 'error']
     for c in clips:
         cmd += ['-i', str(c)]
     seg = 4.0
@@ -480,12 +495,12 @@ def azure_video(pid):
 
 def slideshow(image_path, out, seconds=8):
     """Free fallback: slow zoom over a photo, vertical 1080x1920, no model needed."""
-    if not shutil.which('ffmpeg'):
+    if not ffmpeg_bin():
         raise RuntimeError('ffmpeg is not installed in the container.')
     frames = int(seconds * 30)
     vf = ("scale=2160:3840:force_original_aspect_ratio=increase,crop=2160:3840,"
           "zoompan=z='min(zoom+0.0007,1.2)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=%d:s=1080x1920:fps=30,format=yuv420p" % frames)
-    subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-i', str(image_path), '-vf', vf, '-frames:v', str(frames), '-c:v', 'libx264', '-preset', 'veryfast', '-movflags', '+faststart', str(out)], check=True, timeout=300)
+    subprocess.run([ffmpeg_bin(), '-y', '-loglevel', 'error', '-i', str(image_path), '-vf', vf, '-frames:v', str(frames), '-c:v', 'libx264', '-preset', 'veryfast', '-movflags', '+faststart', str(out)], check=True, timeout=300)
 
 
 def animate(pid, mode=''):
@@ -558,11 +573,11 @@ def generate_video(pid):
 
 
 def concat(files, out):
-    if not shutil.which('ffmpeg'):
+    if not ffmpeg_bin():
         raise RuntimeError('ffmpeg is not installed in the container, so clips cannot be joined. Set clips to 1.')
     lst = out.with_suffix('.txt')
     lst.write_text(''.join("file '%s'\n" % f for f in files), encoding='utf-8')
-    subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', str(lst), '-c', 'copy', str(out)], check=True, timeout=300)
+    subprocess.run([ffmpeg_bin(), '-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', str(lst), '-c', 'copy', str(out)], check=True, timeout=300)
     lst.unlink(missing_ok=True)
     for f in files:
         f.unlink(missing_ok=True)
@@ -775,12 +790,20 @@ def worker():
 
 def state():
     s = settings()
+    if not s.get('account'):
+        try:
+            c = kv_get()
+            if c and c.get('username'):
+                s['account'] = c['username']
+                _save('settings.json', s)
+        except Exception:
+            logging.info('vault account lookup failed', exc_info=True)
     rows = posts()
     for p in rows:
         p['media_urls'] = ['/social/api/media/' + Path(m).name for m in p['media']]
     spent = sum(r.get('cost_usd', 0) for r in _load('log.json', []))
     return {'settings': s, 'posts': list(reversed(rows)), 'log': list(reversed(_load('log.json', [])[-30:])), 'spent_usd': round(spent, 2),
-            'config': {'keyvault': bool(vault_url()), 'storage': bool(env('CCC_SOCIAL_STORAGE_URL')), 'sora': bool(env('CCC_SORA_DEPLOYMENT')), 'video': video_provider(), 'image': bool(env('CCC_IMAGE_DEPLOYMENT')), 'ffmpeg': bool(shutil.which('ffmpeg')),
+            'config': {'keyvault': bool(vault_url()), 'storage': bool(env('CCC_SOCIAL_STORAGE_URL')), 'sora': bool(env('CCC_SORA_DEPLOYMENT')), 'video': video_provider(), 'image': bool(env('CCC_IMAGE_DEPLOYMENT')), 'ffmpeg': bool(ffmpeg_bin()),
                        'ai': _ai_ok(), 'connected': bool(s.get('account'))}}
 
 
