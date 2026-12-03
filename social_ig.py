@@ -287,6 +287,26 @@ def _decode(data_url):
     return m.group(1), base64.b64decode(m.group(2))
 
 
+def to_jpeg(raw):
+    try:
+        from PIL import Image
+        import io
+        im = Image.open(io.BytesIO(raw)).convert('RGB')
+        buf = io.BytesIO()
+        im.save(buf, 'JPEG', quality=92)
+        return buf.getvalue()
+    except ImportError:
+        pass
+    if not shutil.which('ffmpeg'):
+        raise ValueError('PNG needs converting to JPEG (Instagram requires JPEG) but no converter is installed. Upload a JPEG.')
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        src, dst = Path(d) / 'in.png', Path(d) / 'out.jpg'
+        src.write_bytes(raw)
+        subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-i', str(src), '-q:v', '2', str(dst)], check=True, timeout=60)
+        return dst.read_bytes()
+
+
 def add_media(user, body):
     mime, raw = _decode(body.get('data'))
     if mime in IMG_EXT:
@@ -302,6 +322,8 @@ def add_media(user, body):
     if len(raw) > 45_000_000:
         raise ValueError('Keep each file under 45 MB.')
     pid = uuid.uuid4().hex[:12]
+    if ext == 'png':
+        raw, ext, mime = to_jpeg(raw), 'jpg', 'image/jpeg'  # Instagram publishing accepts JPEG images only
     name = pid + '.' + ext
     (root() / 'media' / name).write_bytes(raw)
     instruction = str(body.get('instruction') or '')[:600]

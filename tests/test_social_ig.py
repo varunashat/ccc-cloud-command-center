@@ -4,6 +4,7 @@ import social_ig as S
 
 PNG = b'\x89PNG\r\n\x1a\n' + b'0' * 20
 TOKEN = 'IGAA' + 'x' * 60
+REAL_TO_JPEG = S.to_jpeg
 
 
 @pytest.fixture(autouse=True)
@@ -13,6 +14,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv('CCC_SOCIAL_STORAGE_URL', 'https://acct.blob.core.windows.net')
     monkeypatch.setattr(S, '_mi_token', lambda scope: 'mi-token')
     monkeypatch.setattr(S, 'trends', lambda topic: '')
+    monkeypatch.setattr(S, 'to_jpeg', lambda raw: b'\xff\xd8\xff' + raw)
     return tmp_path
 
 
@@ -272,3 +274,15 @@ def test_free_zoom_video_from_photo(home, monkeypatch):
     S._animate_job(p['id'], S.root() / 'media' / p['media'][0], False)
     q = S._find(S.posts(), p['id'])
     assert q['kind'] == 'reel' and q['media'][0].endswith('_v.mp4') and (S.root() / 'media' / q['media'][0]).stat().st_size > 1000 and q['status'] == 'draft'
+
+
+def test_png_upload_is_converted_to_jpeg(home, monkeypatch):
+    import shutil, subprocess
+    if not shutil.which('ffmpeg'):
+        pytest.skip('ffmpeg not installed here')
+    png = home / 'a.png'
+    subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=green:s=320x240', '-frames:v', '1', str(png)], check=True)
+    monkeypatch.setattr(S, 'to_jpeg', REAL_TO_JPEG)
+    fake_chat(monkeypatch)
+    p = S.add_media('u', {'data': data_url(png.read_bytes()), 'instruction': 'x'})
+    assert p['media'][0].endswith('.jpg') and (S.root() / 'media' / p['media'][0]).read_bytes()[:3] == b'\xff\xd8\xff'
