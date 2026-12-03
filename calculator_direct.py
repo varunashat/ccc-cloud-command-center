@@ -394,8 +394,18 @@ await put('azure_calculator_v3_estimates', est); return true;""", [l['set'] for 
                 self.notify(f'New empty estimate created. Adding {len(self.lines)} services…')
                 self.add_modules(page)
                 self.configure(page)
+                for _ in range(120):                       # wait until the calculator has priced the modules (not $0.00)
+                    if sum(m['total'] for m in self.modules(page)) > 0:
+                        break
+                    page.wait_for_timeout(500)
                 rows, problems = self.verify(page)
-                result.update(rows=rows, problems=problems, total=self.observe(page)['total'])
+                total = self.observe(page)['total']
+                summed = round(sum(r['monthly'] for r in rows), 2)
+                if (not total or not re.search(r'[1-9]', total)) and summed > 0:
+                    total = f'US${summed:,.2f}'
+                if summed <= 0:
+                    problems.append('The calculator priced every service at $0.00 (prices did not load). Open the link and check before using it.')
+                result.update(rows=rows, problems=problems, total=total)
                 (self.dir / 'calculator-lines.json').write_text(json.dumps(rows, indent=1), encoding='utf-8')
                 if problems:
                     self.notify(f'{len(problems)} service(s) did not match exactly; see the report. Saving anyway…')

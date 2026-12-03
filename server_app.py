@@ -228,6 +228,8 @@ def save_link(payload):
     total = re.sub(r'\s+', ' ', str(payload.get('total') or '')).strip()
     if total and not re.fullmatch(r'[^\d\s]{0,4} ?[\d,]{1,15}(\.\d{1,2})?', total):
         total = ''
+    if total and not re.search(r'[1-9]', total):      # a $0.00 total is a failed reading, never a real estimate
+        total = ''
     st.update(status='completed', url=url, message='Share link saved.')
     if total:
         st['total'] = total

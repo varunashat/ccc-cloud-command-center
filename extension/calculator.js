@@ -15,10 +15,19 @@
   const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
   const button = (name) => [...document.querySelectorAll('button')].find((b) =>
     (norm(b.getAttribute('aria-label')) === name || norm(b.textContent) === name) && b.offsetParent !== null);
-  const readTotal = () => {   // "$1,234.56 / Estimated monthly cost" in the sticky header
-    const t = (document.body.innerText || '').replace(/ /g, ' ');
-    const m = /([^\s\d]{0,4}\s?[\d,]+\.\d{2})\s*\/?\s*Estimated monthly cost/i.exec(t);
-    return m ? m[1].trim() : '';
+  // The monthly total. The sticky header shows "$14,301 / Estimated monthly cost" (no cents once it is large) and the footer shows
+  // "Estimated monthly cost  US$14,301.47". The footer is exact, so it wins; the sum of the per-service "Monthly:" rows is the
+  // fallback. Never returns a zero total while any service has a price (that was the "$0.00" bug).
+  const readTotal = () => {
+    const t = (document.body.innerText || '').replace(/\u00a0/g, ' ');
+    const num = (s) => parseFloat(String(s).replace(/[^\d.]/g, '')) || 0;
+    const foot = /Estimated monthly cost\s*([^\s\d]{0,4}\s?[\d,]+\.\d{2})/i.exec(t);
+    const head = /([^\s\d]{0,4}\s?[\d,]+(?:\.\d{1,2})?)\s*\/?\s*Estimated monthly cost/i.exec(t);
+    let sum = 0; const re = /Monthly:\s*[^\s\d]{0,4}\s?([\d,]+\.\d{2})/g; let r;
+    while ((r = re.exec(t))) sum += num(r[1]);
+    const cand = [foot && foot[1].trim(), head && head[1].trim()].filter((x) => x && num(x) > 0);
+    if (cand.length) return cand[0];
+    return sum > 0 ? 'US$' + sum.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '';
   };
   const addBtn = (slug) => document.querySelector('button.pickerItem__button--add[data-slug="' + CSS.escape(slug) + '"]');
 
