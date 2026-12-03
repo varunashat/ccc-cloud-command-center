@@ -38,7 +38,7 @@
         document.querySelector('input[placeholder^="https://azure.com/e/"]');
       const save = inp && [...inp.parentElement.querySelectorAll('button')].find((x) => /Save link/.test(x.textContent));
       if (!inp || !save) { toast('link ready: ' + m.url + ' (paste it into "Save link")', false); return; }
-      inp.value = m.url; inp.dataset.total = m.total || ''; save.click(); toast('done – share link saved: ' + m.url + (m.total ? ' · calculator total ' + m.total : ''));
+      inp.value = m.url; inp.dataset.total = m.total || ''; inp.dataset.cal = m.cal || ''; save.click(); toast('done – share link saved: ' + m.url + (m.total ? ' · calculator total ' + m.total : ''));
     }
   });
 })();

@@ -364,14 +364,14 @@ def month_resource_cost(call, sub, month, tenant=None, window=None):
 
 
 try:
-    from service_catalog import SERVICE_SLUGS, ZERO_OVERRIDES, RTYPE_SLUGS
+    from service_catalog import SERVICE_SLUGS, ZERO_OVERRIDES, RTYPE_SLUGS, CALIBRATE
 except ImportError:                                          # loaded by file path (tests, app): import next to this file
     import importlib.util as _ilu, os as _os
     _sp = _ilu.spec_from_file_location('service_catalog', _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), 'service_catalog.py'))
     try:
-        _sc = _ilu.module_from_spec(_sp); _sp.loader.exec_module(_sc); SERVICE_SLUGS, ZERO_OVERRIDES, RTYPE_SLUGS = _sc.SERVICE_SLUGS, _sc.ZERO_OVERRIDES, _sc.RTYPE_SLUGS
+        _sc = _ilu.module_from_spec(_sp); _sp.loader.exec_module(_sc); SERVICE_SLUGS, ZERO_OVERRIDES, RTYPE_SLUGS, CALIBRATE = _sc.SERVICE_SLUGS, _sc.ZERO_OVERRIDES, _sc.RTYPE_SLUGS, _sc.CALIBRATE
     except (OSError, AttributeError):
-        SERVICE_SLUGS, ZERO_OVERRIDES, RTYPE_SLUGS = {}, {}, {}
+        SERVICE_SLUGS, ZERO_OVERRIDES, RTYPE_SLUGS, CALIBRATE = {}, {}, {}, {}
 
 
 _VM_METER = re.compile(r'^([A-Z]+\d+[a-z]*(?: v\d)?)(?:\s+(Low Priority|Spot))?$', re.I)
@@ -870,11 +870,18 @@ def items_for_month(inventory, month_cost, month, storage_gb=None, include_arc_d
         else:
             uncovered[t] = uncovered.get(t, 0) + r['cost']
     cur0 = next((r['currency'] for r in month_cost if r.get('currency')), '')
+    calibrated = set()
     for (slug, cat, reg), g in sorted(defaults.items(), key=lambda kv: -kv[1]['cost']):
         what = ', '.join(f"{m} {q:g}" for m, q in sorted(g['meters'].items(), key=lambda x: -x[1])[:3])
-        items.append({'type': 'calc', 'key': ('default', slug, cat, reg), 'region': reg, 'slug': slug, 'check': [],
-                      'label': f"{cat}: billed {cur0} {g['cost']:,.2f} ({what}) - added with default settings, set the quantity",
-                      'set': dict(ZERO_OVERRIDES.get(slug, {}), cccZero=True, displayName=f"{cat} - billed {g['cost']:,.2f} {cur0} - set quantity"[:110])})
+        spec = CALIBRATE.get(slug) if cur0 in ('USD', '') else None      # the calculator prices in USD
+        item = {'type': 'calc', 'key': ('default', slug, cat, reg), 'region': reg, 'slug': slug, 'check': [],
+                'label': f"{cat}: billed {cur0} {g['cost']:,.2f} ({what}) - " + ('quantity calibrated to the billed amount' if spec else 'added with default settings, set the quantity'),
+                'set': dict(ZERO_OVERRIDES.get(slug, {}), cccZero=True, displayName=f"{cat} - billed {g['cost']:,.2f} {cur0} - " + ('calibrated to bill' if spec else 'set quantity'))[:110]}
+        if spec:
+            item['cal'] = dict(spec, target=round(g['cost'], 2))
+        if spec:
+            calibrated.add((slug, cat, reg))
+        items.append(item)
     # inventory notes for types that are now priced from the bill ("66 x snapshots: default usage assumed") are stale
     bill_types = {_rtype(month_cost[k]['resourceId']) for k in usage_rows}
     shorts = {t.split('/')[-1] for t in bill_types if t}
@@ -886,7 +893,7 @@ def items_for_month(inventory, month_cost, month, storage_gb=None, include_arc_d
                'itemised_pct': round(100 * (1 - not_itemised_total / total), 1) if total else None, 'arc_as_vm': arc_as_vm,
                'billed_resources': len([k for k in billed if k]), 'hours_in_month': hrs_month,
                'not_itemised': sorted(({'type': k, 'cost': round(v, 2)} for k, v in uncovered.items()), key=lambda x: -x['cost'])[:40],
-               'default_settings': sorted(({'type': f"{cat} ({slug})", 'cost': round(g['cost'], 2)} for (slug, cat, reg), g in defaults.items()), key=lambda x: -x['cost'])[:40],
+               'default_settings': sorted(({'type': f"{cat} ({slug})", 'cost': round(g['cost'], 2), 'calibrated': (slug, cat, reg) in calibrated} for (slug, cat, reg), g in defaults.items()), key=lambda x: -x['cost'])[:40],
                'in_calculator_pct': round(100 * (1 - (sum(uncovered.values()) + sum(no_calc.values())) / total), 1) if total else None,
                'no_calculator_equivalent': sorted(({'type': k, 'cost': round(v, 2)} for k, v in no_calc.items()), key=lambda x: -x['cost'])[:20],
                'priced_from_bill': sorted({month_cost[k]['resourceId'] for k in usage_rows})}

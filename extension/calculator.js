@@ -106,9 +106,41 @@
       const applySet = (st, set) => { if (set.cccZero) { for (const k of Object.keys(st)) { if (typeof st[k] === 'number' && /(count|units|instances|hours|nodes|users|servers|vcores|capacity|quantity|gb|operations|executions|messages|requests|transactions|ingested|devices|seats|minutes|calls|circuits|resources|policyunits)$/i.test(k) && !/factor$/i.test(k)) st[k] = 0; } } for (const [k, v] of Object.entries(set)) { if (k !== 'cccZero') st[k] = v; } };
   mods.forEach((m, i) => applySet(m.currentModuleState, plan.lines[i][1]));
       est[act].estimateName = String(plan.name || est[act].estimateName).slice(0, 120);
+      let anyCal = false;                                   // "set quantity" placeholders: price one probe quantity first
+      plan.lines.forEach((l, i) => { const c = l[2]; if (!c) return; anyCal = true;
+        Object.assign(mods[i].currentModuleState, c.pre || {}); mods[i].currentModuleState[c.field] = c.probe; if (c.count) mods[i].currentModuleState[c.count] = 1; });
       await kv('azure_calculator_v3_estimates', est);
-      await update({ phase: 'share' });
+      await update({ phase: anyCal ? 'cal' : 'share' });
       box(`${mods.length} services configured, reloading so the calculator recalculates prices…`);
+      await sleep(800); location.reload(); return;
+    }
+
+    if (task.phase === 'cal') {
+      // Pass 2: the calculator has priced the probe quantity; scale each placeholder so it equals the billed amount.
+      box('calibrating the placeholder services to their billed amounts…');
+      const wantIdx = plan.lines.map((l, i) => (l[2] ? i : -1)).filter((i) => i >= 0);
+      let est = null, mods = [];
+      for (let k = 0; k < 160; k++) {                       // wait until the probe quantities are priced
+        est = await kv('azure_calculator_v3_estimates'); const act = await kv('azure_calculator_v3_active_estimate_id');
+        mods = ((est || {})[act] || {}).modules || [];
+        if (mods.length === plan.lines.length && wantIdx.every((i) => Number((mods[i].currentModuleState || {}).total) > 0)) break;
+        await sleep(500);
+      }
+      const act2 = await kv('azure_calculator_v3_active_estimate_id');
+      const pts = {};
+      for (const i of wantIdx) {
+        const c = plan.lines[i][2], st = mods[i] && mods[i].currentModuleState; if (!st) continue;
+        const p = Number(st.total) || 0;
+        if (!(p > 0)) continue;                             // could not price the probe: left as a $0 placeholder, reported at the end
+        const free = Number(c.free) || 0;                   // free allowance in the same unit (Azure Monitor: 5 GB a month)
+        const q = free + c.target / (p / (c.probe - free)); // quantity that costs the billed amount (linear above the free allowance)
+        if (c.count) { const n = Math.max(1, Math.ceil(q / c.cap)); st[c.count] = n; st[c.field] = Math.round((q / n) * 100) / 100; }
+        else { st[c.field] = Math.round(q * 10000) / 10000; pts[i] = [c.probe, p, st[c.field]]; }
+      }
+      est[act2].modules = mods;
+      await kv('azure_calculator_v3_estimates', est);
+      await update({ phase: 'share', calpts: pts });
+      box('placeholder quantities set from the bill, reloading so the calculator recalculates prices…');
       await sleep(800); location.reload(); return;
     }
 
@@ -131,6 +163,36 @@
       await sleep(4000);                                   // let every module finish pricing
       let total = readTotal();
       for (let i = 0; i < 40 && (!total || !/[1-9]/.test(total)); i++) { await sleep(250); total = readTotal(); }   // header still recalculating
+      const calReport = [];
+      try {
+        const wantIdx = plan.lines.map((l, i) => (l[2] ? i : -1)).filter((i) => i >= 0);
+        if (wantIdx.length) {
+          let mods = [];
+          for (let k = 0; k < 60; k++) {
+            const e2 = await kv('azure_calculator_v3_estimates'), a2 = await kv('azure_calculator_v3_active_estimate_id');
+            mods = ((e2 || {})[a2] || {}).modules || [];
+            if (mods.length === plan.lines.length && wantIdx.every((i) => Number((mods[i].currentModuleState || {}).total) > 0)) break;
+            await sleep(500);
+          }
+          if (!task.refined && task.calpts) {                 // one secant refinement for services that are not linear (free allowances, tiers)
+            const e3 = await kv('azure_calculator_v3_estimates'), a3 = await kv('azure_calculator_v3_active_estimate_id');
+            const m3 = ((e3 || {})[a3] || {}).modules || []; let changed = false;
+            for (const i of wantIdx) {
+              const pt = task.calpts[i], c = plan.lines[i][2], st = (m3[i] || {}).currentModuleState; if (!pt || !st) continue;
+              const p1 = Number(st.total) || 0, t = c.target;
+              if (Math.abs(p1 - t) <= Math.max(0.05, 0.01 * t) || pt[0] === pt[2] || p1 === pt[1]) continue;
+              const slope = (p1 - pt[1]) / (pt[2] - pt[0]), q2 = pt[2] + (t - p1) / slope;
+              if (q2 > 0 && isFinite(q2)) { st[c.field] = Math.round(q2 * 10000) / 10000; changed = true; }
+            }
+            if (changed) { await kv('azure_calculator_v3_estimates', e3); await update({ refined: true }); box('fine-tuning the quantities to the billed amounts…'); await sleep(800); location.reload(); return; }
+          }
+          for (const i of wantIdx) {
+            const st = (mods[i] || {}).currentModuleState || {};
+            calReport.push({ label: String(st.displayName || plan.lines[i][0]).slice(0, 120), target: plan.lines[i][2].target, got: Math.round((Number(st.total) || 0) * 100) / 100 });
+          }
+          total = readTotal() || total;
+        }
+      } catch (e) { /* the report is informational */ }
       save.click();
       box('estimate saved, creating the share link…');
       const RX = /https:\/\/azure\.com\/e\/[A-Za-z0-9]{8,64}/;
@@ -150,7 +212,7 @@
       const close = [...document.querySelectorAll('[role="dialog"] button, [aria-modal="true"] button')].find((x) => /close|cancel/i.test((x.getAttribute('aria-label') || '') + x.textContent));
       if (close) close.click();
       box('done – share link sent back to Cloud Command Center: ' + url + (total ? ' (total ' + total + ')' : ''));
-      ask({ type: 'done', url, total });
+      ask({ type: 'done', url, total, cal: calReport });
     }
   } catch (e) { fail(String(e && e.message || e)); }
 })();

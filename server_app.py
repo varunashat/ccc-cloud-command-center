@@ -208,7 +208,7 @@ def bookmarklet_href():
 def start_browser_plan(lines, name, notes=()):
     """Server replacement for app.start_direct_calc: store the plan; the user's bookmark fills the calculator."""
     job = uuid.uuid4().hex[:10]; d = app.ROOT / 'data' / 'calc-agent' / job; d.mkdir(parents=True, exist_ok=True)
-    plan = {'v': 1, 'name': name, 'lines': [[l['slug'], l['set']] for l in lines]}
+    plan = {'v': 1, 'name': name, 'lines': [[l['slug'], l['set']] + ([l['cal']] if l.get('cal') else []) for l in lines]}
     status = {'status': 'waiting_browser', 'mode': 'browser', 'user': current_user(), 'name': name, 'notes': list(notes)[:30],
               'request': '\n'.join(f"- {l['count']} x {l['label']}" for l in lines), 'plan': json.dumps(plan, separators=(',', ':')),
               'lines': len(lines), 'message': 'Ready: copy the calculator data, open the Azure Calculator and click the "CCC fill" bookmark.',
@@ -233,6 +233,14 @@ def save_link(payload):
     st.update(status='completed', url=url, message='Share link saved.')
     if total:
         st['total'] = total
+    cal = []
+    try:
+        for x in (json.loads(payload.get('cal') or '[]') or [])[:60]:
+            cal.append({'label': str(x.get('label', ''))[:120], 'target': round(float(x.get('target', 0)), 2), 'got': round(float(x.get('got', 0)), 2)})
+    except (ValueError, TypeError, AttributeError):
+        cal = []
+    if cal:
+        st['calibration'] = cal
     app.save_calc(d, st)
     return {'status': 'Saved.'}
 

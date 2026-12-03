@@ -181,6 +181,8 @@ def build_lines(items, inventory, e, disk_tier='premium', defender_plan='p2', de
                 f.setdefault('region', rs)
             add(('calc',) + tuple(i['key']), i['slug'], i['label'], f, i.get('check', []))
             groups[('calc',) + tuple(i['key'])]['fixed'] = True
+            if i.get('cal'):
+                groups[('calc',) + tuple(i['key'])]['cal'] = i['cal']
         elif t == 'firewall':
             tier = str(i.get('tier', 'Standard')).lower()
             tier = tier if tier in ('basic', 'standard', 'premium') else 'standard'

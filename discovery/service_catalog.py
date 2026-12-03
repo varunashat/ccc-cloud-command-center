@@ -96,3 +96,16 @@ RTYPE_SLUGS = {
 }
 # Free services (no charge of their own): Advisor, Lighthouse, Cost Management, Open Datasets.
 FREE_SLUGS = {'advisor', 'azure-lighthouse', 'cost-management', 'open-datasets'}
+
+# "Set quantity" placeholders are calibrated to the amount the bill shows: CCC sets one driver field to a probe value, reads what the
+# calculator charges, then scales that field so the module equals the billed cost. Tested on the live calculator (Nov 2026).
+# field = the quantity that is scaled; probe = its value in the first pass; pre = fixed settings; count/cap = split the quantity
+# over several instances (hours cannot exceed one month per instance).
+CALIBRATE = {
+    'virtual-machines': {'field': 'hours', 'probe': 730, 'pre': {'count': 1}, 'count': 'count', 'cap': 730},
+    'mysql': {'field': 'hours', 'probe': 730, 'pre': {'servers': 1}, 'count': 'servers', 'cap': 730},
+    'active-directory': {'field': 'dsUserForestHours', 'probe': 730, 'pre': {}},
+    'monitor': {'field': 'dailyLogsIngested', 'probe': 10, 'pre': {}, 'free': 0.1644},   # 5 GB a month are free
+    'logic-apps': {'field': 'standardExecutions', 'probe': 100000, 'pre': {}},
+    'storage': {'field': 'count', 'probe': 1000, 'pre': {'dataAtRestUnits': 1000, 'storageUnits': 1}},
+}

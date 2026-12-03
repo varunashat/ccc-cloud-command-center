@@ -53,3 +53,21 @@ def test_zero_header_falls_back_to_sum_of_services():
 @pytest.mark.skipif(not node, reason='node not installed')
 def test_nothing_priced_returns_empty_not_zero():
     assert read_total(PAGE_EMPTY) == ''
+
+
+def test_placeholder_items_carry_a_calibration_spec_into_the_calculator_line():
+    import importlib.util, sys
+    root = pathlib.Path(__file__).resolve().parent.parent
+    sys.path.insert(0, str(root)); sys.path.insert(0, str(root / 'discovery'))
+    import calculator_direct as cd
+    from service_catalog import CALIBRATE
+    assert {'virtual-machines', 'mysql', 'active-directory', 'monitor', 'logic-apps', 'storage'} <= set(CALIBRATE)
+    for spec in CALIBRATE.values():
+        assert spec['probe'] > 0 and spec['field'] and isinstance(spec['pre'], dict)
+    item = {'type': 'calc', 'key': ('default', 'mysql', 'Azure Database for MySQL', 'uaecentral'), 'region': 'uaecentral', 'slug': 'mysql', 'check': [],
+            'label': 'x', 'set': {'cccZero': True, 'displayName': 'x'}, 'cal': dict(CALIBRATE['mysql'], target=200.68)}
+
+    class E:
+        REGIONS = {'uaecentral': 'uae-central'}
+    lines, _ = cd.build_lines([item], [], E())
+    assert lines and lines[0]['cal']['target'] == 200.68 and lines[0]['cal']['field'] == 'hours'
