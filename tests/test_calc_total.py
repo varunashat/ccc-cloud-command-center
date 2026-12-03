@@ -71,3 +71,63 @@ def test_placeholder_items_carry_a_calibration_spec_into_the_calculator_line():
         REGIONS = {'uaecentral': 'uae-central'}
     lines, _ = cd.build_lines([item], [], E())
     assert lines and lines[0]['cal']['target'] == 200.68 and lines[0]['cal']['field'] == 'hours'
+
+
+def _mods():
+    import sys
+    root = pathlib.Path(__file__).resolve().parent.parent
+    sys.path.insert(0, str(root)); sys.path.insert(0, str(root / 'discovery'))
+    import calculator_direct as cd
+    import azure_discovery as ad
+    return cd, ad
+
+
+def test_sql_edition_is_read_from_the_bill_meters():
+    _, ad = _mods()
+    m = lambda meter, sub: {'meter': meter, 'meterSubCategory': sub}
+    assert ad.sql_from_meters([m('B4ms', 'BS Series Windows - SQL Server Standard'), m('1-4 vCPU VM License', 'SQL Server Standard')]) == 'standard'
+    assert ad.sql_from_meters([m('B8ms', 'BS Series Windows - SQL Server Azure Hybrid Benefit')]) == 'ahb'
+    assert ad.sql_from_meters([m('B8ms', 'BS Series Windows - SQL Server Express Edition')]) == ''
+    assert ad.sql_from_meters([m('D4ls v5', 'Dlsv5 Series Windows')]) == ''
+
+
+def test_vm_lines_carry_the_sql_licence_and_are_fitted_to_the_bill():
+    cd, _ = _mods()
+
+    class E:
+        REGIONS = {'uaenorth': 'uae-north'}
+        def norm_vm_sku(self, s): return s
+        def calc_label(self, s): return s
+    vm = {'type': 'vm', 'name': 'a', 'sku': 'B4ms', 'os': 'windows', 'ahub': 'no', 'quantity': 1, 'hours': 720, 'region': 'uaenorth',
+          'resource_id': '/x/a', 'sql_bill': 'standard', 'billed': 443.5}
+    vm2 = dict(vm, name='b', resource_id='/x/b', billed=443.5)
+    plain = dict(vm, name='c', resource_id='/x/c', sql_bill='', billed=155.5)
+    lines, _ = cd.build_lines([vm, vm2, plain], [], E())
+    sql = [l for l in lines if l['set'].get('type') == 'sql']
+    assert len(sql) == 1 and sql[0]['set']['license'] == 'sql-standard' and sql[0]['count'] == 2
+    assert sql[0]['cal'] == {'field': 'hours', 'target': 887.0, 'fit': True, 'cap': 744}
+    os_only = [l for l in lines if l['set'].get('type') == 'os-only']
+    assert os_only[0]['cal']['target'] == 155.5
+
+
+def test_lines_without_a_billed_amount_are_not_fitted():
+    cd, _ = _mods()
+
+    class E:
+        REGIONS = {'uaenorth': 'uae-north'}
+        def norm_vm_sku(self, s): return s
+        def calc_label(self, s): return s
+    vm = {'type': 'vm', 'name': 'a', 'sku': 'B4ms', 'os': 'linux', 'ahub': 'no', 'quantity': 1, 'region': 'uaenorth'}
+    lines, _ = cd.build_lines([vm], [], E())
+    assert 'cal' not in lines[0]
+
+
+def test_meter_lines_report_what_the_bill_charged_per_line():
+    _, ad = _mods()
+    rows = [{'resourceId': '/subscriptions/s/resourcegroups/r/providers/microsoft.compute/virtualmachines/v', 'meter': 'Standard Data Transfer Out',
+             'meterSubCategory': 'Inter-Region', 'quantity': 100.0, 'cost': 12.0},
+            {'resourceId': '/subscriptions/s/resourcegroups/r/providers/microsoft.compute/virtualmachines/v', 'meter': 'Standard Data Transfer Out',
+             'meterSubCategory': 'Inter-Region', 'quantity': 50.0, 'cost': 6.0}]
+    items, claimed = ad.meter_lines(rows, lambda rid: 'uaenorth', 720)
+    bw = [i for i in items if i['slug'] == 'bandwidth']
+    assert bw and abs(sum(i['billed'] for i in bw) - 18.0) < 1e-6 and claimed == {0, 1}

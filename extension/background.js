@@ -3,13 +3,22 @@ importScripts('agent_bg.js');
 const CALC = 'https://azure.microsoft.com/en-us/pricing/calculator/';
 const CCC = 'https://cloud-command-center.icyhill-ea3b0d83.uaenorth.azurecontainerapps.io';
 const SLUG = /^[a-z0-9\\-]{2,60}$/, FIELD = /^[A-Za-z0-9]{1,60}$/;
-const validCal = (c) => c && typeof c === 'object' && FIELD.test(c.field) && typeof c.probe === 'number' && c.probe > 0 && typeof c.target === 'number' && c.target >= 0 &&
-  (c.free === undefined || typeof c.free === 'number') && (c.count === undefined || (FIELD.test(c.count) && typeof c.cap === 'number' && c.cap > 0)) &&
+const validCal = (c) => c && typeof c === 'object' && FIELD.test(c.field) && (c.fit === true || (typeof c.probe === 'number' && c.probe > 0)) && typeof c.target === 'number' && c.target >= 0 &&
+  (c.cap === undefined || (typeof c.cap === 'number' && c.cap > 0)) &&
+  (c.free === undefined || typeof c.free === 'number') && (c.count === undefined || FIELD.test(c.count)) &&
   Object.entries(c.pre || {}).every(([k, v]) => FIELD.test(k) && typeof v === 'number');
 const valid = (p) => p && p.v === 1 && Array.isArray(p.lines) && p.lines.length > 0 && p.lines.length <= 200 &&
   p.lines.every((l) => Array.isArray(l) && SLUG.test(l[0]) && l[1] && typeof l[1] === 'object' &&
     Object.entries(l[1]).every(([k, v]) => FIELD.test(k) && (Array.isArray(v) ? v.length <= 10 && v.every((x) => typeof x === 'string' && /^[a-z0-9-]{1,40}$/.test(x)) : ['string', 'number', 'boolean'].includes(typeof v) && String(v).length < 120)) &&
     (l[2] === undefined || validCal(l[2])));
+// Compact report for the dashboard: first entry = counts, then the 40 lines furthest from their billed amount.
+const calJson = (cal) => {
+  if (!Array.isArray(cal) || !cal.length) return '';
+  const rows = cal.map((x) => ({ label: String(x.label || '').slice(0, 80), target: Number(x.target) || 0, got: Number(x.got) || 0 }));
+  const off = (x) => Math.abs(x.got - x.target) > Math.max(0.05, 0.01 * x.target);
+  const bad = rows.filter(off).sort((a, b) => Math.abs(b.got - b.target) - Math.abs(a.got - a.target)).slice(0, 40);
+  return JSON.stringify([{ label: '__summary__', target: rows.length, got: rows.length - rows.filter(off).length }].concat(bad));
+};
 const key = (id) => 'task_' + id;
 const getTask = async (id) => (await chrome.storage.session.get(key(id)))[key(id)];
 const setTask = (id, t) => chrome.storage.session.set({ [key(id)]: t });
@@ -50,7 +59,7 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
     if (m.type === 'done') {
       await chrome.storage.session.remove(key(tab.id));
       if (/^https:\/\/azure\.com\/e\/[A-Za-z0-9]+$/.test(m.url)) {
-        tell(t, { type: 'link', url: m.url, idx: t.idx, total: /^[^\d]{0,4}\s?[\d,]+\.\d{2}$/.test(String(m.total || '')) ? String(m.total) : '', cal: JSON.stringify(Array.isArray(m.cal) ? m.cal.slice(0, 60).map((x) => ({ label: String(x.label || '').slice(0, 120), target: Number(x.target) || 0, got: Number(x.got) || 0 })) : []).slice(0, 8000) });
+        tell(t, { type: 'link', url: m.url, idx: t.idx, total: /^[^\d]{0,4}\s?[\d,]+\.\d{2}$/.test(String(m.total || '')) ? String(m.total) : '', cal: calJson(m.cal) });
         chrome.tabs.update(t.dash, { active: true }).catch(() => {});
       } else tell(t, { type: 'status', ok: false, text: m.text || 'stopped.' });
       return reply(true);

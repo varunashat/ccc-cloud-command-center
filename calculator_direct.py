@@ -88,6 +88,24 @@ def _app_tier(sku):
     return next((t for pat, t in APP_TIERS if re.match(pat, s)), 'standard')
 
 
+# The quantity that is adjusted when a line priced from the bill is fitted to its billed amount, and its upper limit.
+# Hours are capped at one month (the count of VMs or servers is never changed); disk counts are whole numbers, so
+# managed disks are never fitted (only snapshots, by GB). Checked on the live calculator (Nov 2026).
+FIT = {'virtual-machines': ('hours', 744), 'app-service': ('hours', 744), 'mysql': ('hours', 744), 'postgresql': ('hours', 744),
+       'event-hubs': ('hours', 744), 'ip-addresses': ('staticAddressHours', 744), 'private-link': ('privateEndpointHours', 744),
+       'service-bus': ('messagingOperationsHours', 744), 'backup': ('backup', None), 'key-vault': ('operations', None),
+       'virtual-network': ('vNet1Peering', None), 'load-balancer': ('dataProcessedUnits', None), 'monitor': ('dailyLogsIngested', None),
+       'storage': ('count', None), 'network-watcher': ('networkLogs', None), 'azure-sql-database': ('hours', 744)}
+
+
+def fit_field(slug, st):
+    if slug == 'managed-disks':
+        return ('snapshotStorage', None) if st.get('addSnapshot') else None
+    if slug == 'bandwidth':
+        return ('interRegionUnits', None) if st.get('dataTransferType') == 'interregion' else ('internetEgressUnits', None)
+    return FIT.get(slug)
+
+
 def build_lines(items, inventory, e, disk_tier='premium', defender_plan='p2', default_region='uaenorth'):
     """Group discovered items into calculator modules. Returns (lines, not_in_calculator).
 
@@ -96,11 +114,17 @@ def build_lines(items, inventory, e, disk_tier='premium', defender_plan='p2', de
     groups, notes = {}, []
 
     def add(key, slug, label, fields, check, n=1, hours=730.0):
-        g = groups.setdefault(key, {'slug': slug, 'label': label, 'count': 0, 'set': fields, 'check': check, 'hours': 0.0})
+        g = groups.setdefault(key, {'slug': slug, 'label': label, 'count': 0, 'set': fields, 'check': check, 'hours': 0.0, 'billed': 0.0, 'unbilled': 0})
         g['count'] += n
         g['hours'] += float(hours) * n
+        if cur.get('billed') is not None:
+            g['billed'] += float(cur['billed'])
+        else:
+            g['unbilled'] += 1
 
+    cur = {}
     for i in items:
+        cur = i
         t = i['type']
         rs = region_slug(i.get('region') or default_region, R)
         q = int(i.get('quantity') or 1)
@@ -115,14 +139,17 @@ def build_lines(items, inventory, e, disk_tier='premium', defender_plan='p2', de
                     continue
             os_ = 'windows' if i.get('os') == 'windows' else 'linux'
             ahb = i.get('ahub') == 'yes' and os_ == 'windows'
-            lab = f"{e.calc_label(sku)} {os_.title()}" + (' AHB' if ahb else '')
-            if i.get('sql_edition'):
+            sql = i.get('sql_bill') if os_ == 'windows' and i.get('sql_bill') in ('standard', 'enterprise', 'web') else ''
+            lab = f"{e.calc_label(sku)} {os_.title()}" + (' AHB' if ahb else '') + (f' + SQL {sql.title()}' if sql else '')
+            if i.get('sql_edition') and not sql:
                 notes.append(f"VM {i.get('name')}: SQL Server {i['sql_edition']} licence is NOT included in the calculator line (add it to that VM)")
-            add(('vm', sku, os_, ahb, rs), 'virtual-machines', 'Virtual Machines ' + lab,
-                dict(ZERO_VM_EXTRAS, region=rs, size=vm_slug(sku), operatingSystem=os_, type='os-only', tier='standard', category='all',
-                     instanceSeries='all', hours=730, hoursFactor=1, computeBillingOption='payg', billingOption='payg',
-                     osBillingOption='ahb' if ahb else 'payg', subscriptionOption='ahb' if ahb else 'payg'),
-                [e.calc_label(sku)], q, float(i.get('hours') or 730))
+            vm = dict(ZERO_VM_EXTRAS, region=rs, size=vm_slug(sku), operatingSystem=os_, type='os-only', tier='standard', category='all',
+                      instanceSeries='all', hours=730, hoursFactor=1, computeBillingOption='payg', billingOption='payg',
+                      osBillingOption='ahb' if ahb else 'payg', subscriptionOption='ahb' if ahb else 'payg')
+            if sql:                                        # the bill charges a SQL Server licence on this VM: price it in the same line
+                vm.update(type='sql', license='sql-' + sql, sqlSoftwareBillingOption='payg', softwareBillingOption='payg')
+            add(('vm', sku, os_, ahb, sql, rs), 'virtual-machines', 'Virtual Machines ' + lab, vm,
+                [e.calc_label(sku)] + ([f'SQL {sql.title()}'] if sql else []), q, float(i.get('hours') or 730))
         elif t == 'disk':
             tier = i.get('tier') or disk_tier
             ctier, pre, lab = DISK_TIER.get(tier, DISK_TIER['premium'])
@@ -194,6 +221,7 @@ def build_lines(items, inventory, e, disk_tier='premium', defender_plan='p2', de
         else:
             notes.append(f"{t} {i.get('name')}: not mapped to the calculator")
 
+    cur = {}                                              # lines below are not from bill items: never fitted
     # usage-based services found in the inventory: added with zero / known usage so they are listed in the estimate
     def rtype(t):
         return [r for r in inventory if str(r.get('type', '')).lower() == t]
@@ -273,6 +301,12 @@ def build_lines(items, inventory, e, disk_tier='premium', defender_plan='p2', de
         elif g['slug'] == 'kubernetes-service':
             g['set']['clusterCount'] = g['count']
         lines.append(g)
+    for g in lines:                                       # fit every line priced from the bill to its billed amount
+        if g.get('cal') or g['unbilled'] or g['billed'] <= 0:
+            continue
+        f = fit_field(g['slug'], g['set'])
+        if f:
+            g['cal'] = dict(field=f[0], target=round(g['billed'], 2), fit=True, **({'cap': f[1]} if f[1] else {}))
     order = ['virtual-machines', 'managed-disks', 'storage', 'azure-sql-database', 'azure-sql', 'app-service', 'kubernetes-service', 'ip-addresses']
     lines.sort(key=lambda g: (order.index(g['slug']) if g['slug'] in order else 99, g['label']))
     return lines, notes

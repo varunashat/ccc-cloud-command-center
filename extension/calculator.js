@@ -107,7 +107,7 @@
   mods.forEach((m, i) => applySet(m.currentModuleState, plan.lines[i][1]));
       est[act].estimateName = String(plan.name || est[act].estimateName).slice(0, 120);
       let anyCal = false;                                   // "set quantity" placeholders: price one probe quantity first
-      plan.lines.forEach((l, i) => { const c = l[2]; if (!c) return; anyCal = true;
+      plan.lines.forEach((l, i) => { const c = l[2]; if (!c || c.fit) return; anyCal = true;
         Object.assign(mods[i].currentModuleState, c.pre || {}); mods[i].currentModuleState[c.field] = c.probe; if (c.count) mods[i].currentModuleState[c.count] = 1; });
       await kv('azure_calculator_v3_estimates', est);
       await update({ phase: anyCal ? 'cal' : 'share' });
@@ -118,7 +118,7 @@
     if (task.phase === 'cal') {
       // Pass 2: the calculator has priced the probe quantity; scale each placeholder so it equals the billed amount.
       box('calibrating the placeholder services to their billed amounts…');
-      const wantIdx = plan.lines.map((l, i) => (l[2] ? i : -1)).filter((i) => i >= 0);
+      const wantIdx = plan.lines.map((l, i) => (l[2] && !l[2].fit ? i : -1)).filter((i) => i >= 0);
       let est = null, mods = [];
       for (let k = 0; k < 160; k++) {                       // wait until the probe quantities are priced
         est = await kv('azure_calculator_v3_estimates'); const act = await kv('azure_calculator_v3_active_estimate_id');
@@ -174,6 +174,21 @@
             if (mods.length === plan.lines.length && wantIdx.every((i) => Number((mods[i].currentModuleState || {}).total) > 0)) break;
             await sleep(500);
           }
+          const fitIdx = wantIdx.filter((i) => plan.lines[i][2].fit);
+          if (!task.fitted && fitIdx.length) {               // lines priced from the bill: scale their quantity to the billed amount
+            const e3 = await kv('azure_calculator_v3_estimates'), a3 = await kv('azure_calculator_v3_active_estimate_id');
+            const m3 = ((e3 || {})[a3] || {}).modules || []; const pts = Object.assign({}, task.calpts || {}); let changed = false;
+            for (const i of fitIdx) {
+              const c = plan.lines[i][2], st = (m3[i] || {}).currentModuleState; if (!st) continue;
+              const p0 = Number(st.total) || 0, q0 = Number(st[c.field]) || 0, t = c.target;
+              if (!(p0 > 0) || !(q0 > 0) || Math.abs(p0 - t) <= Math.max(0.05, 0.005 * t)) continue;
+              let q1 = q0 * t / p0; if (c.cap) q1 = Math.min(q1, c.cap);
+              q1 = Math.round(q1 * 10000) / 10000; if (q1 === q0) continue;
+              st[c.field] = q1; pts[i] = [q0, p0, q1]; changed = true;
+            }
+            await update({ fitted: true, calpts: pts });
+            if (changed) { await kv('azure_calculator_v3_estimates', e3); box('matching every service to its billed amount…'); await sleep(800); location.reload(); return; }
+          }
           if (!task.refined && task.calpts) {                 // one secant refinement for services that are not linear (free allowances, tiers)
             const e3 = await kv('azure_calculator_v3_estimates'), a3 = await kv('azure_calculator_v3_active_estimate_id');
             const m3 = ((e3 || {})[a3] || {}).modules || []; let changed = false;
@@ -182,13 +197,13 @@
               const p1 = Number(st.total) || 0, t = c.target;
               if (Math.abs(p1 - t) <= Math.max(0.05, 0.01 * t) || pt[0] === pt[2] || p1 === pt[1]) continue;
               const slope = (p1 - pt[1]) / (pt[2] - pt[0]), q2 = pt[2] + (t - p1) / slope;
-              if (q2 > 0 && isFinite(q2)) { st[c.field] = Math.round(q2 * 10000) / 10000; changed = true; }
+              if (q2 > 0 && isFinite(q2)) { st[c.field] = Math.round(Math.min(q2, c.cap || Infinity) * 10000) / 10000; changed = true; }
             }
             if (changed) { await kv('azure_calculator_v3_estimates', e3); await update({ refined: true }); box('fine-tuning the quantities to the billed amounts…'); await sleep(800); location.reload(); return; }
           }
           for (const i of wantIdx) {
             const st = (mods[i] || {}).currentModuleState || {};
-            calReport.push({ label: String(st.displayName || plan.lines[i][0]).slice(0, 120), target: plan.lines[i][2].target, got: Math.round((Number(st.total) || 0) * 100) / 100 });
+            calReport.push({ label: String((/billed|calibrated/i.test(st.displayName || '') ? st.displayName : (plan.lines[i][0] + ': ' + (st.description || ''))) || plan.lines[i][0]).slice(0, 120), target: plan.lines[i][2].target, got: Math.round((Number(st.total) || 0) * 100) / 100 });
           }
           total = readTotal() || total;
         }

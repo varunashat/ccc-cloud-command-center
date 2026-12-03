@@ -681,9 +681,11 @@ _SERVICE_LINES = {'lb': _l_lb, 'nat': _l_nat, 'bastion': _l_bastion, 'privatelin
 def meter_lines(month_cost, region_of, hours):
     """Usage that the inventory cannot price but the bill can: one calculator line per kind of usage, built from the
     billed quantities. Returns (items, claimed_row_indexes). Region is the resource's region (region_of(resourceId))."""
-    acc, claimed = {}, set()
+    acc, claimed, cost = {}, set(), {}
 
     def put(key, k, **add):
+        if k not in claimed:
+            cost[key] = cost.get(key, 0.0) + float(month_cost[k].get('cost') or 0)
         a = acc.setdefault(key, {})
         for f, v in add.items():
             a[f] = a.get(f, 0.0) + v
@@ -778,7 +780,20 @@ def meter_lines(month_cost, region_of, hours):
             items.append({'type': 'calc', 'key': key, 'region': reg, 'slug': 'managed-disks', 'label': f"Disk transactions {'Standard SSD' if tier == 'standardssd' else 'Standard HDD'}: {a['units']:,.0f} x 10,000 (from the bill)",
                           'set': {'tier': tier, 'managedDiskType': 'e1' if tier == 'standardssd' else 's4', 'managedDisks': 0, 'managedDisksTransactions': round(a['units']),
                                   'addSnapshot': False, 'snapshotStorage': 0, 'managedDiskRedundancy': 'lrs'}, 'check': ['transactions']})
+    for it in items:                                   # what the bill charged for this line (the calculator is fitted to it)
+        if it.get('key') in cost:
+            it['billed'] = round(cost[it['key']], 4)
     return items, claimed
+
+
+def sql_from_meters(meters):
+    """SQL Server licence charged for a VM, from its bill meters: 'standard' / 'enterprise' / 'web' (paid licence),
+    'ahb' (licence brought with Azure Hybrid Benefit) or '' (no SQL, or Express/Developer, which are free)."""
+    txt = ' '.join(f"{m.get('meter', '')} {m.get('meterSubCategory', '')}" for m in meters).lower()
+    for ed in ('enterprise', 'standard', 'web'):
+        if 'sql server ' + ed in txt:
+            return ed
+    return 'ahb' if 'sql server azure hybrid benefit' in txt else ''
 
 
 def items_for_month(inventory, month_cost, month, storage_gb=None, include_arc_disconnected=False, now=None,
@@ -807,6 +822,10 @@ def items_for_month(inventory, month_cost, month, storage_gb=None, include_arc_d
             continue
         if rid not in billed:
             continue
+        if it['type'] == 'vm':
+            ed = sql_from_meters(billed[rid]['meters'])
+            if ed:
+                it = dict(it, sql_bill=ed)
         if it['type'] == 'vm' and not it.get('quantity', 1) > 1:
             q = sum(m['quantity'] for m in billed[rid]['meters'] if _meter_vm(m['meter']))
             if q <= 0:
@@ -826,7 +845,7 @@ def items_for_month(inventory, month_cost, month, storage_gb=None, include_arc_d
         for m in merged.values():
             if t == 'microsoft.compute/virtualmachines' and _meter_vm(m['meter']) and m['quantity'] > 0:
                 os_ = 'windows' if 'windows' in m['meterSubCategory'].lower() else 'linux'
-                items.append({'type': 'vm', 'name': name, 'sku': _meter_vm(m['meter']), 'os': os_, 'ahub': 'no', 'quantity': 1,
+                items.append({'type': 'vm', 'name': name, 'sku': _meter_vm(m['meter']), 'os': os_, 'ahub': 'no', 'quantity': 1, 'sql_bill': sql_from_meters(b['meters']),
                               'hours': round(min(m['quantity'] * to_month, 730 if scale else hrs_month), 1), 'region': loc, 'resource_id': rid, 'source': 'Bill (deleted resource)',
                               'notes': f"Deleted since; {m['meter']} ran {m['quantity']:g} h in the billing period"})
             dm = _DISK_METER.match(m['meter'].strip())
@@ -840,6 +859,16 @@ def items_for_month(inventory, month_cost, month, storage_gb=None, include_arc_d
     loc = {str(x.get('id', '')).lower(): x.get('location') for x in inventory}
     kinds = {str(x.get('id', '')).lower(): x.get('kind') or '' for x in inventory}
     usage, usage_rows = meter_lines(month_cost, lambda rid: loc.get(rid.split('/extensions/')[0]) or loc.get(rid) or 'uaenorth', hrs_month)
+    # billed cost per resource, without the rows that are priced as their own calculator lines (data transfer, backup, ...)
+    rid_cost, seen_rid = {}, set()
+    for k, r in enumerate(month_cost):
+        if k not in usage_rows:
+            rid_cost[r['resourceId']] = rid_cost.get(r['resourceId'], 0.0) + float(r.get('cost') or 0)
+    for it in items:
+        rid = it.get('resource_id')
+        if it.get('type') in ('vm', 'disk', 'app', 'appservice', 'ip', 'pip', 'mysql', 'postgres', 'sql', 'vpn_gateway', 'firewall') or rid in rid_cost:
+            if rid and rid in rid_cost and rid not in seen_rid:
+                it['billed'] = round(rid_cost[rid] * to_month, 4); seen_rid.add(rid)
     bill_storage = {month_cost[k]['resourceId'] for k in usage_rows if _rtype(month_cost[k]['resourceId']) == 'microsoft.storage/storageaccounts'}
     items = [i for i in items if not (i.get('type') == 'blob' and i.get('resource_id') in bill_storage)]
     items += usage

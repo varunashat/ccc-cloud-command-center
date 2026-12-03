@@ -235,7 +235,7 @@ def save_link(payload):
         st['total'] = total
     cal = []
     try:
-        for x in (json.loads(payload.get('cal') or '[]') or [])[:60]:
+        for x in (json.loads(payload.get('cal') or '[]') or [])[:41]:
             cal.append({'label': str(x.get('label', ''))[:120], 'target': round(float(x.get('target', 0)), 2), 'got': round(float(x.get('got', 0)), 2)})
     except (ValueError, TypeError, AttributeError):
         cal = []
