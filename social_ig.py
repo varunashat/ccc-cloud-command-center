@@ -427,9 +427,17 @@ def image_base():
 def azure_image(prompt):
     """One vertical image from the Azure OpenAI image deployment (bills to Azure). Returns image bytes."""
     import ai_assist
-    r = _http('POST', image_base() + '/openai/v1/images/generations',
-              {'model': env('CCC_IMAGE_DEPLOYMENT'), 'prompt': prompt[:3000], 'size': '1024x1536', 'n': 1},
-              ai_assist._auth_headers(), timeout=300)
+    r = None
+    for attempt in range(8):
+        try:
+            r = _http('POST', image_base() + '/openai/v1/images/generations',
+                      {'model': env('CCC_IMAGE_DEPLOYMENT'), 'prompt': prompt[:3000], 'size': '1024x1536', 'n': 1},
+                      ai_assist._auth_headers(), timeout=300)
+            break
+        except RuntimeError as e:
+            if 'HTTP 429' not in str(e) or attempt == 7:
+                raise
+            time.sleep(30)  # image deployments rate-limit per minute; wait and retry
     b64 = ((r.get('data') or [{}])[0]).get('b64_json')
     if not b64:
         raise RuntimeError('The image model returned no picture.')
