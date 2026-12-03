@@ -131,3 +131,25 @@ def test_meter_lines_report_what_the_bill_charged_per_line():
     items, claimed = ad.meter_lines(rows, lambda rid: 'uaenorth', 720)
     bw = [i for i in items if i['slug'] == 'bandwidth']
     assert bw and abs(sum(i['billed'] for i in bw) - 18.0) < 1e-6 and claimed == {0, 1}
+
+
+def test_bill_to_calculator_end_to_end_sql_vm_bandwidth_and_placeholder():
+    import importlib.util
+    cd, ad = _mods()
+    root = pathlib.Path(__file__).resolve().parent.parent
+    spec = importlib.util.spec_from_file_location('est_e2e', root / 'estimator' / 'azure_estimator.py'); e = importlib.util.module_from_spec(spec); spec.loader.exec_module(e)
+    rid = '/subscriptions/s/resourcegroups/r/providers/microsoft.compute/virtualmachines/v1'
+    inv = [{'id': rid, 'type': 'microsoft.compute/virtualmachines', 'name': 'v1', 'location': 'uaenorth',
+            'properties': {'hardwareProfile': {'vmSize': 'Standard_B4ms'}, 'storageProfile': {'osDisk': {'osType': 'Windows'}}}}]
+    row = lambda m, sub, cat, q, c, r=rid: {'resourceId': r, 'meter': m, 'meterSubCategory': sub, 'meterCategory': cat, 'quantity': q, 'cost': c, 'currency': 'USD'}
+    mc = [row('B4ms', 'BS Series Windows - SQL Server Standard', 'Virtual Machines', 720, 155.5),
+          row('1-4 vCPU VM License', 'SQL Server Standard', 'Virtual Machines Licenses', 720, 288),
+          row('Standard Data Transfer Out', 'Inter-Region', 'Bandwidth', 100, 12),
+          row('vCore', '', 'Azure Database for MySQL', 720, 200, '/subscriptions/s/resourcegroups/r/providers/microsoft.dbformysql/flexibleservers/m')]
+    items, _, summary = ad.items_for_month(inv, mc, '2026-11')
+    lines, _ = cd.build_lines(items, inv, e)
+    by = {l['slug']: l for l in lines}
+    assert by['virtual-machines']['set']['license'] == 'sql-standard' and by['virtual-machines']['cal']['target'] == 443.5
+    assert by['bandwidth']['cal'] == {'field': 'interRegionUnits', 'target': 12.0, 'fit': True}
+    assert by['mysql']['cal']['target'] == 200.0 and 'calibrated' in by['mysql']['set']['displayName']
+    assert round(sum(l['cal']['target'] for l in lines if l.get('cal')), 2) == summary['actual_total'] == 655.5

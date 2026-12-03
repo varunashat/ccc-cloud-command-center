@@ -905,7 +905,7 @@ def items_for_month(inventory, month_cost, month, storage_gb=None, include_arc_d
         spec = CALIBRATE.get(slug) if cur0 in ('USD', '') else None      # the calculator prices in USD
         item = {'type': 'calc', 'key': ('default', slug, cat, reg), 'region': reg, 'slug': slug, 'check': [],
                 'label': f"{cat}: billed {cur0} {g['cost']:,.2f} ({what}) - " + ('quantity calibrated to the billed amount' if spec else 'added with default settings, set the quantity'),
-                'set': dict(ZERO_OVERRIDES.get(slug, {}), cccZero=True, displayName=f"{cat} - billed {g['cost']:,.2f} {cur0} - " + ('calibrated to bill' if spec else 'set quantity'))[:110]}
+                'set': dict(ZERO_OVERRIDES.get(slug, {}), cccZero=True, displayName=(f"{cat} - billed {g['cost']:,.2f} {cur0} - " + ('calibrated to bill' if spec else 'set quantity'))[:110])}
         if spec:
             item['cal'] = dict(spec, target=round(g['cost'], 2))
         if spec:
