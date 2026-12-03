@@ -174,7 +174,8 @@ def test_token_refresh_when_old(monkeypatch):
 def test_studio_video_needs_sora_and_daily_cap(monkeypatch):
     fake_chat(monkeypatch)
     monkeypatch.delenv('CCC_SORA_DEPLOYMENT', raising=False)
-    with pytest.raises(ValueError, match='Sora'):
+    monkeypatch.delenv('CCC_IMAGE_DEPLOYMENT', raising=False)
+    with pytest.raises(ValueError, match='AI video needs'):
         S.studio('u', {'instruction': 'x', 'video': True})
     with pytest.raises(ValueError):
         S.studio('u', {'instruction': ' '})
@@ -235,43 +236,29 @@ def test_parse_json_rejects_garbage():
     assert S.parse_json('Sure! {"caption":"a","hashtags":["x"]}')['hashtags'] == ['x']
 
 
-def test_gemini_key_goes_to_vault_and_enables_video(monkeypatch):
-    store = {}
-    def http(method, url, payload=None, headers=None, **k):
-        if method == 'PUT':
-            store['put'] = (url, payload)
-            return {}
-        if method == 'GET' and 'secrets/' in url:
-            if 'put' not in store:
-                raise RuntimeError('HTTP 404 from kv')
-            return {'value': store['put'][1]['value']}
-        return {}
-    monkeypatch.setattr(S, '_http', http)
-    assert S.video_provider() == ''
-    with pytest.raises(ValueError):
-        S.connect_video({'key': 'short'})
-    S.connect_video({'key': 'AIza' + 'k' * 36})
-    assert 'ccc-gemini-api-key' in store['put'][0] and S.video_provider() == 'gemini'
-    assert 'AIza' not in json.dumps(S.state())
-
-
-def test_gemini_video_uri_delivery_and_image_to_video(monkeypatch):
+def test_azure_image_video_uses_image_deployment_and_ffmpeg(home, monkeypatch):
+    import shutil, subprocess
+    if not shutil.which('ffmpeg'):
+        pytest.skip('ffmpeg not installed here')
+    monkeypatch.setenv('CCC_IMAGE_DEPLOYMENT', 'ccc-image')
+    monkeypatch.setenv('CCC_IMAGE_ENDPOINT', 'https://ccc-x.openai.azure.com')
+    import ai_assist
+    monkeypatch.setattr(ai_assist, '_auth_headers', lambda: {'api-key': 'k'})
+    monkeypatch.setattr(ai_assist, 'chat', lambda m, mt, dep=None: (json.dumps({'scenes': ['a', 'b', 'c']}), 'gpt'))
+    jpg = home / 'src.jpg'
+    subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=red:s=1024x1536', '-frames:v', '1', str(jpg)], check=True)
     calls = []
     def http(method, url, payload=None, headers=None, **k):
-        calls.append((method, url, payload))
-        if url.endswith('/interactions'):
-            return {'steps': [{'type': 'model_output', 'content': [{'type': 'video', 'uri': 'https://generativelanguage.googleapis.com/v1beta/files/abc123'}]}]}
-        if url.endswith('/files/abc123'):
-            return {'state': 'ACTIVE'}
-        return b'\x00\x00\x00\x18ftypmp42'
+        calls.append((url, payload))
+        return {'data': [{'b64_json': base64.b64encode(jpg.read_bytes()).decode()}]}
     monkeypatch.setattr(S, '_http', http)
-    monkeypatch.setattr(S, 'gemini_key', lambda: 'k' * 30)
-    out = S.gemini_video('slow zoom', PNG, 'image/png')
-    assert out[4:8] == b'ftyp'
-    body = calls[0][2]
-    assert body['generation_config']['video_config']['task'] == 'image_to_video'
-    assert body['response_format']['aspect_ratio'] == '9:16' and body['input'][0]['type'] == 'image'
-    assert calls[0][1].endswith('/interactions') and 'key' not in calls[0][1]
+    assert S.video_provider() == 'azure-images'
+    post = S._new_post('reel', 'generated', {'video_prompt': 'sunrise'}, [], True, 'generating')
+    S._put_posts([post])
+    out, cost = S.azure_video(post['id'])
+    assert out.stat().st_size > 1000 and len(calls) == 3
+    assert calls[0][0] == 'https://ccc-x.openai.azure.com/openai/v1/images/generations' and calls[0][1]['model'] == 'ccc-image'
+    assert not list(out.parent.glob(post['id'] + '_s*'))
 
 
 def test_free_zoom_video_from_photo(home, monkeypatch):

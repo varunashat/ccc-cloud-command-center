@@ -37,8 +37,6 @@ LOCK = threading.RLock()
 GRAPH = os.environ.get('CCC_IG_GRAPH', 'https://graph.facebook.com/v23.0')  # unified login / system-user token; use https://graph.instagram.com/v23.0 for legacy Instagram-login tokens
 MAX_BODY = 60_000_000
 SECRET_NAME = 'ccc-instagram-credentials'
-GEMINI_SECRET = 'ccc-gemini-api-key'
-GEMINI = 'https://generativelanguage.googleapis.com/v1beta'
 PID = re.compile(r'^[a-f0-9]{12}$')
 DEFAULTS = {'mode': 'approve', 'window': '09:00-21:00', 'timezone': 'Asia/Dubai', 'max_per_day': 2, 'clips': 1, 'daily_video_cap': 3}
 IMG_EXT = {'image/jpeg': 'jpg', 'image/png': 'png'}
@@ -335,7 +333,7 @@ def studio(user, body):
     copy = make_copy(instruction)
     want_video = bool(body.get('video'))
     if want_video and not video_provider():
-        raise ValueError('AI video needs a provider. Save a Google Gemini API key under "Video provider" on this page (Sora 2 is retired on Azure). You can still upload a photo and use Make video from photo.')
+        raise ValueError('AI video needs the Azure image model and ffmpeg (see the chips at the top of this page). You can still upload a photo and use Make video from photo.')
     post = _new_post('reel' if want_video else 'image', 'generated', copy, [], ai_generated=True, status='generating' if want_video else 'draft')
     with LOCK:
         rows = posts()
@@ -372,66 +370,90 @@ def spent_today_clips():
     return sum(1 for r in _load('log.json', []) if r['kind'] == 'video' and r['ts'][:10] == day)
 
 
-def gemini_key():
-    c = kv_get(GEMINI_SECRET)
-    return (c or {}).get('key', '')
+def image_ready():
+    return bool(env('CCC_IMAGE_DEPLOYMENT')) and bool(shutil.which('ffmpeg'))
 
 
 def video_provider():
     if env('CCC_SORA_DEPLOYMENT'):
         return 'sora'
+    return 'azure-images' if image_ready() else ''
+
+
+def image_base():
+    import ai_assist
+    ep = env('CCC_IMAGE_ENDPOINT').rstrip('/') or ai_assist.settings()[0]
+    ai_assist._check_endpoint(ep)
+    return ep
+
+
+def azure_image(prompt):
+    """One vertical image from the Azure OpenAI image deployment (bills to Azure). Returns image bytes."""
+    import ai_assist
+    r = _http('POST', image_base() + '/openai/v1/images/generations',
+              {'model': env('CCC_IMAGE_DEPLOYMENT'), 'prompt': prompt[:3000], 'size': '1024x1536', 'n': 1},
+              ai_assist._auth_headers(), timeout=300)
+    b64 = ((r.get('data') or [{}])[0]).get('b64_json')
+    if not b64:
+        raise RuntimeError('The image model returned no picture.')
+    return base64.b64decode(b64)
+
+
+SCENES_SYSTEM = ('Split the idea into 4 consecutive visual scenes for a short vertical social video. Return ONLY a JSON object {"scenes": [4 strings]}. '
+                 'Each scene is one vivid still-image prompt, 30 words max, same style and colour palette across scenes, no real people, no logos, no text in the image, no copyrighted characters.')
+
+
+def make_scenes(prompt):
+    import ai_assist
+    answer, _ = ai_assist.chat([{'role': 'system', 'content': SCENES_SYSTEM}, {'role': 'user', 'content': prompt}], 700)
+    m = re.search(r'\{.*\}', answer or '', re.S)
     try:
-        if gemini_key():
-            return 'gemini'
-    except Exception:
-        logging.exception('video key lookup failed')
-    return ''
+        raw = json.loads(m.group(0)).get('scenes') if m else []
+    except ValueError:
+        raw = []
+    sc = [str(x)[:400] for x in (raw or []) if str(x).strip()][:4]
+    return sc or [prompt]
 
 
-def connect_video(body):
-    key = str(body.get('key') or '').strip()
-    if len(key) < 20 or re.search(r'\s', key):
-        raise ValueError('That does not look like a Google Gemini API key.')
-    kv_set({'key': key, 'saved': iso(now())}, GEMINI_SECRET)
-    log('video-key-saved')
-    return {'ok': True}
+def join_clips(clips, out, fade=0.6):
+    """Crossfade vertical clips into one mp4."""
+    if len(clips) == 1:
+        shutil.copy(clips[0], out)
+        return
+    cmd = ['ffmpeg', '-y', '-loglevel', 'error']
+    for c in clips:
+        cmd += ['-i', str(c)]
+    seg = 4.0
+    parts, last, off = [], '[0:v]', 0.0
+    for i in range(1, len(clips)):
+        off += seg - fade
+        tag = '[v%d]' % i
+        parts.append('%s[%d:v]xfade=transition=fade:duration=%s:offset=%.2f%s' % (last, i, fade, off, tag))
+        last = tag
+    cmd += ['-filter_complex', ';'.join(parts), '-map', last, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(out)]
+    subprocess.run(cmd, check=True, timeout=600)
 
 
-def gemini_video(prompt, image_bytes=None, mime='image/jpeg'):
-    """One vertical 720p clip from Gemini Omni Flash (text-to-video, or image-to-video when image_bytes is given). Returns mp4 bytes."""
-    key = gemini_key()
-    if not key:
-        raise ValueError('No Gemini API key saved.')
-    h = {'x-goog-api-key': key}
-    model = env('CCC_GEMINI_VIDEO_MODEL') or 'gemini-omni-1.1-flash'
-    body = {'model': model, 'response_format': {'type': 'video', 'aspect_ratio': '9:16', 'resolution': '720p', 'delivery': 'uri'}}
-    if image_bytes:
-        body['input'] = [{'type': 'image', 'data': base64.b64encode(image_bytes).decode(), 'mime_type': mime}, {'type': 'text', 'text': prompt}]
-        body['generation_config'] = {'video_config': {'task': 'image_to_video'}}
-    else:
-        body['input'] = prompt
-    r = _http('POST', GEMINI + '/interactions', body, h, timeout=300)
-    uri = ''
-    for st in r.get('steps', []):
-        if st.get('type') == 'model_output':
-            for c in st.get('content', []):
-                if c.get('type') == 'video':
-                    if c.get('data'):
-                        return base64.b64decode(c['data'])
-                    uri = c.get('uri', '')
-    if not uri:
-        raise RuntimeError('Gemini returned no video.')
-    fid = uri.rstrip('/').rsplit('/', 1)[-1]
-    if not re.fullmatch(r'[A-Za-z0-9_-]{3,80}', fid):
-        raise RuntimeError('Unexpected file id from Gemini.')
-    for _ in range(60):
-        f = _http('GET', '%s/files/%s' % (GEMINI, fid), headers=h, timeout=60)
-        if f.get('state') == 'ACTIVE':
-            break
-        if f.get('state') == 'FAILED':
-            raise RuntimeError('Gemini failed to prepare the video file.')
-        time.sleep(5)
-    return _http('GET', '%s/files/%s:download?alt=media' % (GEMINI, fid), headers=h, timeout=300, raw=True)
+def azure_video(pid):
+    """AI video on Azure only: image model scenes, then ffmpeg zoom and crossfade."""
+    prompt = _find(posts(), pid)['video_prompt'] or _find(posts(), pid)['idea']
+    m = root() / 'media'
+    scenes = make_scenes(prompt)
+    clips, cost = [], 0.0
+    for i, sc in enumerate(scenes):
+        img = m / ('%s_s%d.png' % (pid, i))
+        img.write_bytes(azure_image(sc))
+        clip = m / ('%s_s%d.mp4' % (pid, i))
+        slideshow(img, clip, 4)
+        clips.append(clip)
+        c = float(env('CCC_IMAGE_USD_EACH') or 0)
+        cost += c
+        log('video', pid, cost=c)
+    out = m / (pid + '.mp4')
+    join_clips(clips, out)
+    for f in list(m.glob(pid + '_s*')):
+        f.unlink(missing_ok=True)
+    return out, cost
 
 
 def slideshow(image_path, out, seconds=8):
@@ -445,38 +467,23 @@ def slideshow(image_path, out, seconds=8):
 
 
 def animate(pid, mode=''):
-    """Turn a photo post into a vertical video: AI (Gemini image-to-video) when a key is saved, otherwise the free zoom effect."""
+    """Turn a photo post into a vertical video with a slow zoom (ffmpeg, no model)."""
     p = _find(posts(), pid)
     if p['status'] in ('publishing', 'published') or not p['media'] or p['kind'] != 'image':
         raise ValueError('Only an unpublished photo post can be turned into a video.')
     src = root() / 'media' / Path(p['media'][0]).name
     if not src.is_file():
         raise ValueError('The photo file is missing.')
-    use_ai = (mode or 'auto') != 'zoom' and video_provider() == 'gemini'
-    if (mode or '') == 'ai' and not use_ai:
-        raise ValueError('Save a Gemini API key under Video provider first, or use the free zoom effect.')
     _patch(pid, status='generating', error='')
-    threading.Thread(target=_animate_job, args=(pid, src, use_ai), daemon=True).start()
+    threading.Thread(target=_animate_job, args=(pid, src, False), daemon=True).start()
     return _find(posts(), pid)
 
 
-def _animate_job(pid, src, use_ai):
+def _animate_job(pid, src, _unused=False):
     try:
         out = root() / 'media' / (pid + '_v.mp4')
-        cost = 0.0
-        if use_ai:
-            s = settings()
-            if spent_today_clips() + 1 > int(s['daily_video_cap']):
-                raise ValueError('Daily video limit reached (%s clips). Raise it in Settings if intended.' % s['daily_video_cap'])
-            p = _find(posts(), pid)
-            mime = 'image/png' if src.suffix == '.png' else 'image/jpeg'
-            prompt = p.get('video_prompt') or p.get('idea') or 'Gentle cinematic camera movement, natural motion, keep the scene faithful to the photo.'
-            out.write_bytes(gemini_video(prompt, src.read_bytes(), mime))
-            cost = float(env('CCC_VIDEO_USD_PER_CLIP') or 0)
-            log('video', pid, cost=cost)
-        else:
-            slideshow(src, out)
-        _patch(pid, kind='reel', media=[out.name], status='draft', cost_usd=round(cost, 2), ai_generated=bool(use_ai) or _find(posts(), pid).get('ai_generated', False), error='')
+        slideshow(src, out)
+        _patch(pid, kind='reel', media=[out.name], status='draft', error='')
     except Exception as e:
         logging.exception('animate failed')
         log('video-failed', pid, error=e)
@@ -490,20 +497,8 @@ def generate_video(pid):
         if spent_today_clips() + int(s['clips']) > int(s['daily_video_cap']):
             raise ValueError('Daily video limit reached (%s clips). Raise it in Settings if intended.' % s['daily_video_cap'])
         prompt = _find(posts(), pid)['video_prompt'] or _find(posts(), pid)['idea']
-        if video_provider() == 'gemini':
-            files, cost = [], 0.0
-            for i in range(max(1, min(5, int(s['clips'])))):
-                f = root() / 'media' / ('%s_%d.mp4' % (pid, i))
-                f.write_bytes(gemini_video(prompt))
-                files.append(f)
-                c = float(env('CCC_VIDEO_USD_PER_CLIP') or 0)
-                cost += c
-                log('video', pid, cost=c)
-            out = root() / 'media' / (pid + '.mp4')
-            if len(files) == 1:
-                files[0].replace(out)
-            else:
-                concat(files, out)
+        if video_provider() == 'azure-images':
+            out, cost = azure_video(pid)
             _patch(pid, media=[out.name], status='draft', cost_usd=round(cost, 2), error='')
             if settings()['mode'] == 'auto':
                 approve(pid)
@@ -763,7 +758,7 @@ def state():
         p['media_urls'] = ['/social/api/media/' + Path(m).name for m in p['media']]
     spent = sum(r.get('cost_usd', 0) for r in _load('log.json', []))
     return {'settings': s, 'posts': list(reversed(rows)), 'log': list(reversed(_load('log.json', [])[-30:])), 'spent_usd': round(spent, 2),
-            'config': {'keyvault': bool(vault_url()), 'storage': bool(env('CCC_SOCIAL_STORAGE_URL')), 'sora': bool(env('CCC_SORA_DEPLOYMENT')), 'video': video_provider(), 'ffmpeg': bool(shutil.which('ffmpeg')),
+            'config': {'keyvault': bool(vault_url()), 'storage': bool(env('CCC_SOCIAL_STORAGE_URL')), 'sora': bool(env('CCC_SORA_DEPLOYMENT')), 'video': video_provider(), 'image': bool(env('CCC_IMAGE_DEPLOYMENT')), 'ffmpeg': bool(shutil.which('ffmpeg')),
                        'ai': _ai_ok(), 'connected': bool(s.get('account'))}}
 
 
@@ -821,8 +816,6 @@ def install(handler_cls):
                 return self.send(200, connect(body))
             if act == 'disconnect':
                 return self.send(200, disconnect())
-            if act == 'video-key':
-                return self.send(200, connect_video(body))
             if act == 'animate':
                 return self.send(200, animate(body.get('id'), body.get('mode')))
             if act == 'upload':
