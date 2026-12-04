@@ -17,6 +17,7 @@ import traceback
 import urllib.parse
 import urllib.request
 from pathlib import Path
+import cost_daily
 
 ACCOUNT = 'pcn.8372436B'
 TENANT = '1f3f9d61-e763-4e33-b8eb-e95c97f9f2ff'          # Noventiq Holdings, where the billing account lives
@@ -201,15 +202,22 @@ def install(handler_cls):
 
     def do_GET(self):
         path = self.path.split('?', 1)[0]
-        if path not in ('/cost-growth', '/ai/cost-growth/status', '/ai/cost-growth/data', '/ai/cost-growth/download'):
+        if path not in ('/cost-growth', '/ai/cost-growth/status', '/ai/cost-growth/data', '/ai/cost-growth/download', '/ai/cost-growth/daily'):
             return real_get(self)
-        if not self._user():
+        user = self._user()
+        if not user:
             if path == '/cost-growth':
                 self.send_response(302); self.send_header('Location', '/'); self.send_header('Content-Length', '0'); self.end_headers()
                 return
             return self.send(401, {'error': 'Sign in first.'})
         if path == '/cost-growth':
             return self.send_raw(200, PAGE.encode('utf-8'), 'text/html; charset=utf-8', 'no-store')
+        if path == '/ai/cost-growth/daily':
+            cfg = cost_daily.config()
+            if cfg is None or cfg[0] != user:
+                return self.send(404, {'error': 'Daily spend pilot unavailable.'})
+            daily = cost_daily.read_state(_root(), cfg, user)
+            return self.send_raw(200, json.dumps(daily).encode(), 'application/json', 'no-store')
         if path == '/ai/cost-growth/status':
             return self.send(200, public_state())
         if path == '/ai/cost-growth/data':
@@ -294,6 +302,8 @@ svg text{fill:#94a3b8;font-size:11px}
 <button id="run">Run now</button><button id="dl" class="sec" disabled>⬇ Excel</button></div></section>
 <div id="prog" class="card" style="display:none"><h3 id="ptitle">Running…</h3><div class="bar"><div id="pbar" style="width:0"></div></div><p class="muted" id="pnote"></p><div id="log"></div></div>
 <div id="empty" class="card" style="display:none"><h3>No report yet</h3><p class="muted">Press <b>Run now</b>. All ~50 customers take 1–3 hours because Azure limits cost queries; you can close this page, the run continues on Azure and the results appear here.</p></div>
+<section id="daily-cost" hidden><h3>Daily actual spend · subscription pilot</h3><p id="daily-cost-status" role="status"></p>
+<div class="tw"><table><thead><tr><th>Usage date (UTC)</th><th>Currency</th><th>Actual cost</th></tr></thead><tbody id="daily-cost-days"></tbody></table></div></section>
 <div id="body" style="display:none">
 <div class="kpis" id="kpis"></div>
 <div class="grid2"><div class="card"><h3>Portfolio trend · all customers (excl. Marketplace)</h3><div id="trend"></div></div>
@@ -384,4 +394,15 @@ $('#dl').onclick=function(){location.href='/ai/cost-growth/download'};
 $('#run').onclick=async function(){$('#run').disabled=true;var r=await J('/ai/cost-growth/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({start:$('#from').value,end:$('#to').value,refresh:$('#refresh').checked})});
  if(!r.j||!r.j.ok){$('#prog').style.display='block';$('#ptitle').textContent=(r.j&&(r.j.message||r.j.error))||('HTTP '+r.s)}state()};
 state();
+fetch('/ai/cost-growth/daily',{cache:'no-store'}).then(function(r){return r.ok?r.json():null}).then(function(d){
+ if(!d)return;
+ $('#daily-cost').hidden=false;
+ var messages={waiting:'Waiting for the first scheduled pull.', access_or_scope:'Azure access or the configured subscription could not be verified.',
+  error:'Refresh failed; figures, if shown, are from the last successful pull.', no_data:'Azure returned no spend rows for this period.',
+  ok:'Actual cost, not Partner Center ACR.'};
+ $('#daily-cost-status').textContent=(d.profile?d.profile+'. ':'')+(messages[d.status]||'Refresh status unavailable.')
+  +(d.checked_at?' Last check: '+d.checked_at+'.':'')+(d.data_through?' Data through: '+d.data_through+'.':'');
+ (d.days||[]).forEach(function(day){var row=$('#daily-cost-days').insertRow();
+  [day.date,day.currency,day.amount].forEach(function(value){row.insertCell().textContent=value;});});
+}).catch(function(){});
 </script></body></html>"""
