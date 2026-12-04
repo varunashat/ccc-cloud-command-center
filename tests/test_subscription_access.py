@@ -22,7 +22,7 @@ class SubscriptionAccessTests(unittest.TestCase):
     def test_worker_uses_subscription_scope_and_resolves_visible_roles(self):
         direct = self.item(self.scope)
         inherited = self.item('/providers/Microsoft.Management/managementGroups/synthetic', 'Group', 'synthetic rule')
-        def call(method, url, tenant=None):
+        def call(method, url, body=None, tenant=None):
             self.assertEqual((method, tenant), ('GET', self.tenant))
             self.calls.append(url)
             path = urlsplit(url).path
@@ -44,7 +44,7 @@ class SubscriptionAccessTests(unittest.TestCase):
         self.assertEqual(len(self.calls), 3)
 
     def test_rejects_continuation_to_another_subscription_before_sending_credentials(self):
-        def call(method, url, tenant=None):
+        def call(method, url, body=None, tenant=None):
             self.calls.append(url)
             return {'value': [self.item(self.scope)], 'nextLink': rbac.ARM + self.root.replace(self.sub, str(uuid4())) + '/roleAssignments'}
         section = hub_jobs.collect('subscription-access', self.selected, call)
@@ -53,7 +53,7 @@ class SubscriptionAccessTests(unittest.TestCase):
         self.assertEqual(section['rows'], [])
 
     def test_missing_role_names_and_unrelated_scope_are_visible_gaps(self):
-        def call(method, url, tenant=None):
+        def call(method, url, body=None, tenant=None):
             if '/roleDefinitions' in url:
                 raise ValueError('403')
             return {'value': [self.item(self.scope), self.item(self.scope + '/resourceGroups/out-of-scope')]}
@@ -63,3 +63,14 @@ class SubscriptionAccessTests(unittest.TestCase):
         self.assertEqual(section['rows'][0]['role'], 'Unresolved')
         self.assertEqual(section['rows'][0]['role_definition_id'], self.role)
         self.assertIn('1 assignments omitted', section['gaps'][0])
+
+    def test_waf_preserves_available_inventory_when_access_is_unavailable(self):
+        def call(method, url, body=None, tenant=None):
+            if 'roleAssignments?' in url:
+                raise ValueError('403')
+            return {'data': []}
+        report = hub_jobs.collect('waf', self.selected, call)
+        self.assertEqual(report['status'], 'partial')
+        self.assertEqual(report['sources'][0]['status'], 'empty')
+        self.assertEqual(report['subscription_access']['status'], 'unavailable')
+        self.assertEqual(report['subscription_access']['rows'], [])

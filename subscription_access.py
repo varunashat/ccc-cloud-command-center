@@ -30,7 +30,7 @@ def _records(call, tenant, path, extra=''):
                 or target.path.lower() != path.lower() or target.fragment or url in seen):
             raise ValueError('Azure returned an out-of-scope continuation link.')
         seen.add(url)
-        page = call('GET', url, tenant=tenant)
+        page = call('GET', url, None, tenant=tenant)
         if not isinstance(page, dict) or not isinstance(page.get('value'), list):
             raise ValueError('Azure returned an incomplete response.')
         records.extend(page['value'])
@@ -71,7 +71,7 @@ def collect(selected, call):
             p = _props(definition)
             ident = _guid(str(definition.get('id', '')).rsplit('/', 1)[-1]) if p else None
             if ident and isinstance(p.get('roleName'), str) and p['roleName'].strip():
-                role_lookup[ident] = p['roleName']
+                role_lookup[ident] = (p['roleName'], p.get('type') or p.get('roleType'))
         unknown_role = unknown_principal = omitted = 0
         seen = set()
         for record in records:
@@ -89,7 +89,7 @@ def collect(selected, call):
             seen.add(aid)
             rid = _guid(str(p.get('roleDefinitionId') or '').rsplit('/', 1)[-1])
             principal = _guid(p.get('principalId'))
-            role = role_lookup.get(rid)
+            role, role_type = role_lookup.get(rid, (None, None))
             ptype = p.get('principalType')
             if not role:
                 unknown_role += 1
@@ -99,7 +99,11 @@ def collect(selected, call):
                 'subscription': sub, 'principal_type': ptype if isinstance(ptype, str) and ptype.strip() else 'Unknown',
                 'principal_object_id': principal or 'Unavailable', 'role': role or 'Unresolved',
                 'role_definition_id': rid or 'Unavailable', 'assignment': assigned,
-                'assignment_scope': p['scope'], 'conditional_assignment': bool(p.get('condition')),
+                'assignment_scope': p['scope'], 'assignment_id': aid,
+                'role_type': role_type if isinstance(role_type, str) else 'Unavailable',
+                'created_at': p.get('createdOn'), 'updated_at': p.get('updatedOn'),
+                'conditional_assignment': bool(p['condition']) if 'condition' in p else None,
+                'condition_version': p.get('conditionVersion'),
             })
         if unknown_role or unknown_principal or omitted:
             source['status'] = 'partial'

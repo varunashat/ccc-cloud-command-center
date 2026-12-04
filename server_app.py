@@ -409,6 +409,9 @@ class Handler(app.Handler):
                     answer = hub_jobs.dispatch(who, payload, caller)
                     for section in answer.get('sections', {}).values():
                         section['csv'] = hub_jobs.export_csv(section)
+                        access = section.get('subscription_access')
+                        if access:
+                            access['csv'] = hub_jobs.export_csv(access)
                     return self.send(200, answer)
                 if payload.get('action') == 'weather':
                     try:

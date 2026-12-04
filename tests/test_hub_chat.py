@@ -43,10 +43,13 @@ class HubChatTest(unittest.TestCase):
             saved = {'jobs': [{'id': 'run', 'created': 'test', 'status': 'Completed', 'pending': None,
                                'workflows': ['subscription-access', 'infrastructure'],
                                'sections': {'subscription-access': {'rows': [{'principal_object_id': 'private-id'}]},
-                                            'infrastructure': {'rows': [{'id': 'visible-resource'}]}}}]}
+                                            'infrastructure': {'rows': [{'id': 'visible-resource'}]},
+                                            'waf': {'rows': [], 'subscription_access': {'rows': [
+                                                {'principal_object_id': 'private-waf-id'}]}}}}]}
             with patch.object(hub_jobs, 'dispatch', return_value=saved), \
                     patch.object(hub_chat.ai_assist, 'chat', return_value=('Answer', 'test')) as model:
                 hub_chat.dispatch(owner, dict(scope, action='message', id=chat['id'],
                                               message='Summarize', consent=True), call)
             self.assertNotIn('private-id', str(model.call_args))
+            self.assertNotIn('private-waf-id', str(model.call_args))
             self.assertIn('visible-resource', str(model.call_args))

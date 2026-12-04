@@ -159,6 +159,7 @@ def backup_summary(vault_inventory, items, subscriptions):
 def collect(workflow, selected, call):
     tenant, subs = selected['tenant'], selected['subscriptions']
     findings, gaps, rows, sources = [], [], [], []
+    access = None
     if workflow == 'subscription-access':
         rows, sources, gaps, status = subscription_access.collect(selected, call)
     elif workflow == 'cost':
@@ -194,6 +195,11 @@ def collect(workflow, selected, call):
                 diagnostics,
                 {'source': 'Log Analytics WAF and Firewall telemetry', 'status': 'not_assessed'},
             ])
+        assignments, assignment_sources, assignment_gaps, assignment_status = subscription_access.collect(selected, call)
+        access = {'workflow': 'subscription-access', 'captured_at': now(), 'scope': selected,
+                  'status': assignment_status, 'rows': assignments, 'sources': assignment_sources,
+                  'gaps': assignment_gaps}
+
     else:
         rows = azure.rg_query(call, subs, QUERIES[workflow], tenant)
         sources.append({'source': 'Azure Resource Graph', 'status': 'empty' if not rows else 'available'})
@@ -227,7 +233,8 @@ def collect(workflow, selected, call):
         status = 'unavailable' if sources[0]['status'] == 'unavailable' else 'partial'
     return {'workflow': workflow, 'captured_at': now(), 'scope': selected, 'status': status,
             'rows': rows, 'findings': findings, 'gaps': gaps, 'sources': sources,
-            'estimated_savings': None, 'period_days': 30 if workflow == 'cost' else None}
+            'estimated_savings': None, 'period_days': 30 if workflow == 'cost' else None,
+            **({'subscription_access': access} if access is not None else {})}
 
 
 def process(caller_for):

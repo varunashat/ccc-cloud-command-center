@@ -54,7 +54,8 @@ def dispatch(owner, body, call):
                 # Privileged-principal evidence stays in the authorized report, not model context.
                 if key == 'subscription-access':
                     continue
-                sections.append({**section, 'row_count': len(section['rows']), 'rows': section['rows'][:40]})
+                shared = {name: value for name, value in section.items() if name != 'subscription_access'}
+                sections.append({**shared, 'row_count': len(section['rows']), 'rows': section['rows'][:40]})
             evidence.append({'run': record['id'], 'created': record['created'], 'status': record['status'],
                              'pending': record['pending'], 'workflows': record['workflows'], 'sections': sections})
         system = (

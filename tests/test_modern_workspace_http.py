@@ -2,6 +2,9 @@
 import json
 import os
 import threading
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
 import unittest
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
@@ -64,6 +67,39 @@ class ModernWorkspaceHttpTest(unittest.TestCase):
             self.assertIn(control, checks)
             self.assertNotEqual(checks[control]["status"], "not_assessed")
         self.assertEqual(checks["ENTRA-CA-02"]["status"], "not_assessed")
+
+    def test_hosted_waf_report_contains_subscription_access_and_its_own_csv(self):
+        tenant, sub, principal, role, assignment = [str(uuid4()) for _ in range(5)]
+        scope_path = f'/subscriptions/{sub}'
+        roles = scope_path + '/providers/Microsoft.Authorization/'
+        def call(method, url, body=None, tenant=None):
+            if 'roleAssignments?' in url:
+                return {'value': [{'id': roles + 'roleAssignments/' + assignment,
+                                   'properties': {'scope': scope_path, 'principalId': principal,
+                                                  'principalType': 'User', 'condition': None,
+                                                  'createdOn': '2026-01-01T08:00:00Z',
+                                                  'roleDefinitionId': roles + 'roleDefinitions/' + role}}]}
+            if 'roleDefinitions?' in url:
+                return {'value': [{'id': roles + 'roleDefinitions/' + role,
+                                   'properties': {'roleName': 'Reader', 'type': 'BuiltInRole'}}]}
+            if method == 'POST':
+                return {'data': []}
+            return {'tenantId': tenant, 'subscriptionId': sub, 'state': 'Enabled'}
+        request = {'channel': 'assessment-hub', 'tenant': tenant, 'subscriptions': [sub],
+                   'id': str(uuid4()), 'action': 'start', 'workflows': ['waf']}
+        with TemporaryDirectory() as folder, patch.object(server_app.hub_jobs, 'ROOT', Path(folder)), \
+                patch.object(server_app.hub_jobs.azure, 'make_caller', return_value=call):
+            self.assertEqual(self.request('/api/supervisor', request)[0], 200)
+            server_app.hub_jobs.process(lambda owner: call)
+            code, _, body = self.request('/api/supervisor', dict(request, action='status'))
+        self.assertEqual(code, 200)
+        section = json.loads(body)['sections']['waf']
+        access = section['subscription_access']
+        self.assertEqual(access['status'], 'available')
+        self.assertEqual(access['rows'][0]['role_type'], 'BuiltInRole')
+        self.assertEqual(access['rows'][0]['created_at'], '2026-01-01T08:00:00Z')
+        self.assertIn(principal, access['csv'])
+        self.assertNotIn(principal, section['csv'])
 
     def test_rejects_unauthorized_and_invalid_requests(self):
         endpoint = "/api/modern-workspace-assessment"

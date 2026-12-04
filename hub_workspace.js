@@ -304,6 +304,26 @@
     table(parent, section.rows);
     if (section.csv)
       download(parent, section.workflow + ".csv", section.csv, "text/csv");
+    if (section.workflow === "waf") {
+      const access = section.subscription_access;
+      const accessPanel = document.createElement("details");
+      accessPanel.className = "panel";
+      accessPanel.append(element("summary", "Subscription Access (Azure RBAC)"));
+      if (!access) {
+        accessPanel.append(element("p", "This saved run has no access appendix. Run WAF assessment again to collect it."));
+      } else {
+        accessPanel.append(element("p", "Access evidence: " + access.status));
+        for (const source of access.sources || []) {
+          accessPanel.append(element("p", source.subscription + ": " + source.status));
+        }
+        for (const gap of access.gaps || []) accessPanel.append(element("p", gap));
+        table(accessPanel, access.rows);
+        if (access.csv && access.rows.length) {
+          download(accessPanel, "waf-subscription-access.csv", access.csv, "text/csv");
+        }
+      }
+      parent.append(accessPanel);
+    }
     download(parent, section.workflow + ".json", section);
   }
   function renderJobs(parent, workflow) {
