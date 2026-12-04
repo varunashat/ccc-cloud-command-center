@@ -8,17 +8,21 @@ var NAV=[['Overview',[['Home','/#work-home','home']]],
 ['Assess & price',[['Client Inventory','/#work-assessment','inv'],['Pricing Calculator & BOQ','/#work-pricing','calc'],['Azure services & SKUs','/azure-catalog','cat']]],
 ['Assessments',[['Well-Architected assessment','/waf-assessment','waf'],['Microsoft 365 assessment','/m365-assessment','m365'],['BOQ alignment check','/boq-compliance','boq'],['Assessment Hub','/#hub','hub'],['Environment & Deployment','/#hub-deployment','dep']]],
 ['Cost & partner',[['Partner Center Azure (EA / CSP)','/partner-azure','pa'],['Cost Growth (Seven Seas)','/cost-growth','cg']]],
-['AI & documents',[['AI Foundry','/#work-foundry','ai'],['AI Foundry Studio','/foundry-studio','ai'],['DMS Search','/#work-dms','dms'],['Noventiq Proposal Studio','/#work-proposal','prop']]],
+['AI & documents',[['AI Foundry','/#work-foundry','ai'],['AI Foundry Studio','/foundry-studio','ai'],['Ask CCC (RAG agent)','/rag-agent','ai'],['DMS Search','/#work-dms','dms'],['Noventiq Proposal Studio','/#work-proposal','prop']]],
 ['Social Networking',[['Instagram','/social/instagram','ig']]],
-['Operations',[['Jobs & CIO Review','/#work-jobs','jobs'],['Connections & Settings','/#work-settings','set']]],
+['Operations',[['Jobs & CIO Review','/#work-jobs','jobs'],['Connections & Settings','/#work-settings','set'],['Weather forecast','/weather','home']]],
 ['Business',[['TAM Dashboard','/tam','tam']]]];
 var $=function(s,r){return(r||document).querySelector(s)},$$=function(s,r){return[].slice.call((r||document).querySelectorAll(s))};
 var LOGO='<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><path d="M4 15a5 5 0 0 1 4-7.9A6 6 0 0 1 19.5 9 4 4 0 0 1 19 17H7"/><path d="M9 13l2 2 4-4"/></svg>';
 var path=location.pathname.replace(/\/$/,'')||'/';
-function titleFor(){var m={'/waf-assessment':['Assessments','Well-Architected assessment'],'/m365-assessment':['Assessments','Microsoft 365 assessment'],'/boq-compliance':['Assessments','BOQ alignment check'],'/partner-azure':['Cost & partner','Partner Center Azure'],'/cost-growth':['Cost & partner','Cost Growth'],'/azure-catalog':['Assess & price','Azure services & SKUs'],'/tam':['Business','TAM Dashboard'],'/foundry-studio':['AI & documents','AI Foundry Studio'],'/social/instagram':['Social Networking','Instagram']};return m[path]||['','']}
+function titleFor(){var m={'/waf-assessment':['Assessments','Well-Architected assessment'],'/m365-assessment':['Assessments','Microsoft 365 assessment'],'/boq-compliance':['Assessments','BOQ alignment check'],'/partner-azure':['Cost & partner','Partner Center Azure'],'/cost-growth':['Cost & partner','Cost Growth'],'/azure-catalog':['Assess & price','Azure services & SKUs'],'/tam':['Business','TAM Dashboard'],'/foundry-studio':['AI & documents','AI Foundry Studio'],'/social/instagram':['Social Networking','Instagram'],'/rag-agent':['AI & documents','Ask CCC (RAG agent)'],'/weather':['Operations','Weather forecast']};return m[path]||['','']}
 /* ---- dashboard: regroup the existing sidebar so every area is grouped and has an icon ---- */
 function regroup(){var nav=$('nav.workspace-nav');if(!nav)return false;var as=$$('a',nav);if(as.length<6)return false;
  var by={};as.forEach(function(a){by[a.textContent.trim()]=a});
+ var hrefs={};as.forEach(function(a){hrefs[(a.getAttribute('href')||'').replace(/^\//,'')]=1});
+ var tpl=as.filter(function(a){return (a.getAttribute('href')||'').charAt(0)==='/'})[0]||as[0];
+ NAV.forEach(function(g){g[1].forEach(function(it){var h=it[1].replace(/^\//,'');if(by[it[0]]||hrefs[h])return;   /* page missing from this sidebar: add it */
+  var a=document.createElement('a');a.className=tpl.className.replace(/\b(active|on|current)\b/g,'').trim();a.href=it[1];a.textContent=it[0];a.dataset.cccAdded='1';nav.appendChild(a);by[it[0]]=a;as.push(a)})});
  var map={'Well-Architected assessment':'Azure Well-Architected assessment','Azure services & SKUs':'Azure services and SKUs'};
  var sig=as.map(function(a){return a.textContent.trim()}).join('|');if(nav.dataset.sig===sig&&nav.dataset.ent)return true;
  $$('.ccc-grp',nav).forEach(function(x){x.remove()});var frag=document.createDocumentFragment(),used={};
