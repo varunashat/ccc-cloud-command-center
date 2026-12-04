@@ -1,0 +1,699 @@
+"""Incremental growth for every Seven Seas customer (billing profiles of pcn.8372436B), the Etihad way.
+
+For a report month M (default: the last complete month) and a baseline of the N months before it (default 3):
+    baseline = average of the N months,  incremental = M - baseline,  incremental % = incremental / baseline
+per subscription, resource group, service and resource, from Cost Management Actual cost in USD. One-off charges
+(ChargeType other than Usage: reservation / savings-plan purchases, Marketplace purchases, refunds) are kept out of
+the figures and listed on their own sheet, so a single purchase does not look like growth (Etihad EDP2 PROD Oct 2026:
+the $1.34M Databricks purchase). Read-only. Runs on Azure with the signed-in user's saved sign-in, one run at a time;
+a run that is interrupted resumes from its cache.
+
+Outputs (reports/incremental/<month>/): one workbook per customer, an all-customer summary workbook, summary JSON.
+"""
+import calendar
+import datetime as dt
+import io
+import json
+import logging
+import os
+import re
+import threading
+import time
+import traceback
+import urllib.parse
+import zipfile
+from pathlib import Path
+
+USAGE_ONLY = {'dimensions': {'name': 'ChargeType', 'operator': 'In', 'values': ['Usage']}}
+MAX_RESOURCE_ROWS = 30000
+_JOB = {'thread': None}
+_LOCK = threading.Lock()
+
+
+# ----------------------------------------------------------------------------- months
+def last_complete_month(today=None):
+    t = today or dt.date.today()
+    prev = t.replace(day=1) - dt.timedelta(days=1)
+    return f'{prev.year:04d}-{prev.month:02d}'
+
+
+def baseline_months(month, n=3):
+    y, m = map(int, month.split('-'))
+    out = []
+    for _ in range(n):
+        m -= 1
+        if m == 0:
+            y, m = y - 1, 12
+        out.insert(0, f'{y:04d}-{m:02d}')
+    return out
+
+
+def mlabel(m):
+    return calendar.month_abbr[int(m[5:7])] + '-' + m[2:4]
+
+
+# ----------------------------------------------------------------------------- storage
+def _root():
+    try:
+        import app
+        base = Path(app.ROOT)
+    except Exception:
+        base = Path(__file__).resolve().parent
+    d = base / 'reports' / 'incremental'
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _state_file():
+    return _root() / 'state.json'
+
+
+def load_state():
+    try:
+        return json.loads(_state_file().read_text(encoding='utf-8'))
+    except Exception:
+        return {'status': 'never'}
+
+
+def save_state(st):
+    p = _state_file()
+    tmp = p.with_suffix('.tmp')
+    tmp.write_text(json.dumps(st, indent=1), encoding='utf-8')
+    tmp.replace(p)
+
+
+def safe(s):
+    return re.sub(r'[^A-Za-z0-9]+', '_', str(s)).strip('_')[:60] or 'customer'
+
+
+# ----------------------------------------------------------------------------- Azure reading
+class _Filtered:
+    """Passes every Cost Management query through with a dataset filter added (the engine's query has none)."""
+
+    def __init__(self, az, flt):
+        self.az, self.flt, self.fake = az, flt, getattr(az, 'fake', None)
+
+    def call(self, method, url, body=None, **k):
+        if self.flt and isinstance(body, dict) and isinstance(body.get('dataset'), dict):
+            body['dataset']['filter'] = self.flt
+        return self.az.call(method, url, body, **k)
+
+
+def read_customer(C, az, cust, months, cache_dir, exclude_one_off=True):
+    """Rows for one customer: subs, sub_rg, res_svc (usage only when exclude_one_off) and charges (all charge types)."""
+    scope = C.pick_scope(az, cust, months, True, cache_dir)
+    notes = []
+    usage = _Filtered(az, USAGE_ONLY if exclude_one_off else None)
+
+    def q(name, grp, who):
+        return C.query(who, scope, grp, months, True, os.path.join(cache_dir, name + '.json'))
+    try:
+        subs = q('subs', ['SubscriptionId', 'SubscriptionName'], usage)
+    except RuntimeError as e:
+        if not exclude_one_off or 'HTTP 400' not in str(e):
+            raise
+        notes.append('Azure did not accept the usage-only filter for this customer: one-off purchases are included in the figures.')
+        usage = _Filtered(az, None)
+        subs = q('subs_all', ['SubscriptionId', 'SubscriptionName'], usage)
+    data = {'subs': subs,
+            'sub_rg': q('sub_rg' if usage.flt else 'sub_rg_all', ['SubscriptionName', 'ResourceGroupName'], usage),
+            'res_svc': q('res_svc' if usage.flt else 'res_svc_all', ['ResourceId', 'ServiceName'], usage),
+            'charges': q('charges', ['SubscriptionName', 'ChargeType'], az)}
+    data['notes'] = notes
+    data['usage_only'] = bool(usage.flt)
+    return data
+
+
+# ----------------------------------------------------------------------------- analysis
+def _pivot(rows, keyf, months):
+    out = {}
+    for r in rows:
+        if r.get('month') not in months:
+            continue
+        k = keyf(r)
+        out.setdefault(k, {m: 0.0 for m in months})[r['month']] += float(r.get('cost') or 0)
+    return out
+
+
+def _sub_of_resource(rid, idmap):
+    m = re.match(r'/subscriptions/([^/]+)(?:/resourcegroups/([^/]+))?', str(rid or ''), re.I)
+    if not m:
+        return '(not tied to a resource)', '(none)'
+    return idmap.get(m.group(1).lower(), m.group(1)), (m.group(2) or '(none)').lower()
+
+
+def analyse(data, base, month):
+    months = base + [month]
+    idmap = {}
+    for r in data['subs']:
+        sid = str(r.get('SubscriptionId') or '').lower()
+        if sid and sid != '(none)':
+            idmap[sid] = r.get('SubscriptionName') or sid
+    subs = _pivot(data['subs'], lambda r: r.get('SubscriptionName') or r.get('SubscriptionId'), months)
+    rgs = _pivot(data['sub_rg'], lambda r: (r['SubscriptionName'], str(r['ResourceGroupName']).lower()), months)
+    res = {}
+    for r in data['res_svc']:
+        if r.get('month') not in months:
+            continue
+        rid = str(r.get('ResourceId') or '')
+        sub, rg = _sub_of_resource(rid, idmap)
+        name = rid.rstrip('/').split('/')[-1] if rid.startswith('/') else rid
+        k = (sub, rg, name, r.get('ServiceName') or '(none)')
+        res.setdefault(k, {m: 0.0 for m in months})[r['month']] += float(r.get('cost') or 0)
+    svcs = {}
+    for (_, _, _, s), v in res.items():
+        t = svcs.setdefault(s, {m: 0.0 for m in months})
+        for m in months:
+            t[m] += v[m]
+    oneoff = _pivot([r for r in data['charges'] if str(r.get('ChargeType')).lower() != 'usage'],
+                    lambda r: (r['SubscriptionName'], r['ChargeType']), months)
+
+    def metr(v):
+        b = sum(v[m] for m in base) / len(base)
+        return {'months': v, 'baseline': b, 'report': v[month], 'incr': v[month] - b, 'pct': ((v[month] - b) / b) if b > 0 else None}
+    tot = {m: sum(v[m] for v in subs.values()) for m in months}
+    one = {m: sum(v[m] for v in oneoff.values()) for m in months}
+    S = metr(tot)
+
+    def top(piv, n=5, fmt=lambda k: k):
+        rows = sorted(((fmt(k), metr(v)) for k, v in piv.items()), key=lambda kv: -kv[1]['incr'])
+        return [{'name': k, 'incr': x['incr'], 'baseline': x['baseline'], 'report': x['report']} for k, x in rows[:n] if x['incr'] > 0.5]
+    return {'months': months, 'base': base, 'month': month, 'total': S, 'one_off': one,
+            'subs': subs, 'rgs': rgs, 'svcs': svcs, 'res': res, 'oneoff': oneoff,
+            'top_subs': top(subs), 'top_svcs': top(svcs), 'top_rgs': top(rgs, fmt=lambda k: f'{k[0]} / {k[1]}'),
+            'top_res': top(res, fmt=lambda k: f'{k[2]} ({k[3]}, {k[0]})'),
+            'usage_only': data.get('usage_only', True), 'notes': data.get('notes', [])}
+
+
+# ----------------------------------------------------------------------------- Excel
+HDR_FILL, TOT_FILL = '1F3864', 'D9E1F2'
+
+
+def _sheet(ws, note, keys, piv, base, month, key_widths, freeze, limit=None):
+    """Etihad layout: note row 1, header row 3, data from row 4 with AVERAGE / difference / IF formulas, TOTAL row."""
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter as L
+    ws['A1'] = note
+    ws['A1'].font = Font(italic=True, color='555555')
+    nk = len(keys)
+    hdr = keys + [mlabel(m) for m in base] + [f'Baseline (avg {mlabel(base[0])[:3]}-{mlabel(base[-1])[:3]})', mlabel(month),
+                                              f'{mlabel(month)[:3]} incremental vs baseline', 'Incremental %']
+    for i, h in enumerate(hdr, 1):
+        c = ws.cell(3, i, h)
+        c.font = Font(bold=True, color='FFFFFF')
+        c.fill = PatternFill('solid', fgColor=HDR_FILL)
+        c.alignment = Alignment(wrap_text=True, vertical='center')
+    ws.row_dimensions[3].height = 32
+    items = []
+    for k, v in piv.items():
+        b = sum(v[m] for m in base) / len(base)
+        if all(abs(v[m]) < 0.005 for m in base + [month]):
+            continue
+        items.append((k if isinstance(k, tuple) else (k,), v, v[month] - b))
+    items.sort(key=lambda t: -t[2])
+    cut = 0
+    if limit and len(items) > limit:
+        items.sort(key=lambda t: -abs(t[2]))
+        cut = len(items) - limit
+        items = sorted(items[:limit], key=lambda t: -t[2])
+    cb = L(nk + 1)
+    ce = L(nk + len(base))
+    cbase, crep, cinc, cpct = (L(nk + len(base) + i) for i in (1, 2, 3, 4))
+    r = 4
+    for k, v, _ in items:
+        for i, x in enumerate(k, 1):
+            ws.cell(r, i, x)
+        for j, m in enumerate(base):
+            ws.cell(r, nk + 1 + j, round(v[m], 2)).number_format = '#,##0.00'
+        ws[f'{cbase}{r}'] = f'=AVERAGE({cb}{r}:{ce}{r})'
+        ws[f'{crep}{r}'] = round(v[month], 2)
+        ws[f'{cinc}{r}'] = f'={crep}{r}-{cbase}{r}'
+        ws[f'{cpct}{r}'] = f'=IF({cbase}{r}>0,{cinc}{r}/{cbase}{r},"new")'
+        for c in (cbase, crep, cinc):
+            ws[f'{c}{r}'].number_format = '#,##0.00'
+        ws[f'{cpct}{r}'].number_format = '0.0%'
+        r += 1
+    last = r - 1
+    ws.cell(r, 1, 'TOTAL').font = Font(bold=True)
+    for ci in range(nk + 1, nk + len(base) + 4):
+        col = L(ci)
+        c = ws[f'{col}{r}']
+        c.value = f'=SUM({col}4:{col}{last})' if last >= 4 else 0
+        c.number_format = '#,##0.00'
+        c.font = Font(bold=True)
+    ws[f'{cpct}{r}'] = f'=IF({cbase}{r}>0,{cinc}{r}/{cbase}{r},"new")'
+    ws[f'{cpct}{r}'].number_format = '0.0%'
+    ws[f'{cpct}{r}'].font = Font(bold=True)
+    for ci in range(1, len(hdr) + 1):
+        ws.cell(r, ci).fill = PatternFill('solid', fgColor=TOT_FILL)
+    if cut:
+        ws.cell(r + 2, 1, f'{cut:,} smaller rows are not listed (largest {limit:,} changes shown); the TOTAL covers the listed rows only.').font = Font(italic=True, color='9C0006')
+    for i, w in enumerate(key_widths, 1):
+        ws.column_dimensions[L(i)].width = w
+    for i in range(nk + 1, len(hdr) + 1):
+        ws.column_dimensions[L(i)].width = 15
+    ws.freeze_panes = freeze
+    ws.auto_filter.ref = f'A3:{L(len(hdr))}{max(last, 3)}'
+    return r
+
+
+def customer_workbook(cust, an, path, pulled, account):
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+    base, month = an['base'], an['month']
+    wb = Workbook()
+    ws = wb.active
+    ws.title = 'Calculation'
+    bl = ', '.join(mlabel(m) for m in base)
+    ws['A1'] = f"{cust['name']}: {mlabel(month)} incremental vs {mlabel(base[0])}–{mlabel(base[-1])} baseline"
+    ws['A1'].font = Font(bold=True, size=14)
+    info = [('Billing profile', f"{cust['name']} ({cust['code']})"),
+            ('Source', f'Azure Cost Management, {account}, actual cost USD, read {pulled}'),
+            ('Figures', 'Usage only: one-off charges (reservation / savings plan / Marketplace purchases, refunds) are excluded and listed on the One-off charges sheet'
+             if an['usage_only'] else 'All charges, including one-off purchases (Azure did not accept the usage-only filter)')]
+    for i, (k, v) in enumerate(info, 2):
+        ws.cell(i, 1, k).font = Font(bold=True)
+        ws.cell(i, 2, v)
+    r = 6
+    for m in base:
+        ws.cell(r, 1, f'{mlabel(m)} actual cost')
+        ws.cell(r, 2, round(an['total']['months'][m], 2)).number_format = '#,##0.00'
+        r += 1
+    b0, b1 = 6, r - 1
+    ws.cell(r, 1, f'Baseline = ({" + ".join(mlabel(m) for m in base)}) / {len(base)}').font = Font(bold=True)
+    ws.cell(r, 2, f'=SUM(B{b0}:B{b1})/{len(base)}').number_format = '#,##0.00'
+    rb = r
+    r += 1
+    ws.cell(r, 1, f'{mlabel(month)} actual cost')
+    ws.cell(r, 2, round(an['total']['report'], 2)).number_format = '#,##0.00'
+    rm = r
+    r += 1
+    ws.cell(r, 1, f'Incremental growth = {mlabel(month)} − baseline').font = Font(bold=True)
+    ws.cell(r, 2, f'=B{rm}-B{rb}').number_format = '#,##0.00'
+    ri = r
+    r += 1
+    ws.cell(r, 1, 'Incremental growth %').font = Font(bold=True)
+    ws.cell(r, 2, f'=IF(B{rb}>0,B{ri}/B{rb},"new")').number_format = '0.0%'
+    r += 2
+    ones = sum(an['one_off'].values())
+    if abs(ones) > 0.005:
+        ws.cell(r, 1, 'One-off charges in the period (not in the figures above)').font = Font(bold=True)
+        ws.cell(r, 2, round(ones, 2)).number_format = '#,##0.00'
+        r += 2
+    for title, rows in (('Top growing subscriptions', an['top_subs']), ('Top growing services', an['top_svcs']),
+                        ('Top growing resource groups', an['top_rgs']), ('Top growing resources', an['top_res'])):
+        if not rows:
+            continue
+        ws.cell(r, 1, title).font = Font(bold=True, color='1F3864')
+        r += 1
+        for x in rows:
+            ws.cell(r, 1, x['name'])
+            ws.cell(r, 2, round(x['incr'], 2)).number_format = '#,##0.00'
+            r += 1
+        r += 1
+    for n in an['notes']:
+        ws.cell(r, 1, n).font = Font(italic=True, color='9C0006')
+        r += 1
+    ws.column_dimensions['A'].width = 62
+    ws.column_dimensions['B'].width = 24
+    note = f'Baseline = average of {bl} actual cost (USD), usage only. Incremental = {mlabel(month)} − baseline.'
+    _sheet(wb.create_sheet('By Subscription'), note, ['SubscriptionName'], an['subs'], base, month, [40], 'B4')
+    _sheet(wb.create_sheet('By Resource Group'), 'Same baseline. Resource group within subscription.', ['SubscriptionName', 'ResourceGroupName'],
+           an['rgs'], base, month, [34, 48], 'C4')
+    _sheet(wb.create_sheet('By Service'), 'Same baseline. Azure service (ServiceName).', ['ServiceName'], an['svcs'], base, month, [40], 'B4')
+    _sheet(wb.create_sheet('By Resource'), 'Same baseline. Resource-level cost; "(not tied to a resource)" = charges Azure books without a resource.',
+           ['SubscriptionName', 'ResourceGroupName', 'Resource', 'ServiceName'], an['res'], base, month, [30, 36, 48, 26], 'E4', MAX_RESOURCE_ROWS)
+    oo = wb.create_sheet('One-off charges')
+    oo['A1'] = 'Charges that are not usage (reservation / savings plan / Marketplace purchases, refunds). Not included in the other sheets.'
+    oo['A1'].font = Font(italic=True, color='555555')
+    hdr = ['SubscriptionName', 'ChargeType'] + [mlabel(m) for m in an['months']]
+    for i, h in enumerate(hdr, 1):
+        c = oo.cell(3, i, h)
+        c.font = Font(bold=True, color='FFFFFF')
+        c.fill = PatternFill('solid', fgColor=HDR_FILL)
+    rr = 4
+    for (s, t), v in sorted(an['oneoff'].items(), key=lambda kv: -sum(abs(x) for x in kv[1].values())):
+        if all(abs(x) < 0.005 for x in v.values()):
+            continue
+        oo.cell(rr, 1, s)
+        oo.cell(rr, 2, t)
+        for j, m in enumerate(an['months']):
+            oo.cell(rr, 3 + j, round(v[m], 2)).number_format = '#,##0.00'
+        rr += 1
+    if rr == 4:
+        oo.cell(4, 1, 'No one-off charges in these months.')
+    oo.column_dimensions['A'].width = 40
+    oo.column_dimensions['B'].width = 18
+    wb.save(path)
+
+
+def summary_workbook(rows, base, month, path, pulled, account):
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+    from openpyxl.utils import get_column_letter as L
+    wb = Workbook()
+    ws = wb.active
+    ws.title = 'All customers'
+    ws['A1'] = f'{account}: {mlabel(month)} incremental vs {mlabel(base[0])}–{mlabel(base[-1])} baseline, every billing profile (USD, usage only, read {pulled})'
+    ws['A1'].font = Font(bold=True, size=13)
+    hdr = ['Customer', 'Billing profile'] + [mlabel(m) for m in base] + ['Baseline (avg)', mlabel(month), 'Incremental', 'Incremental %',
+                                                                            'Top growing subscription', 'Its incremental', 'Top growing service',
+                                                                            'Its incremental', 'One-off charges (excluded)', 'Status']
+    for i, h in enumerate(hdr, 1):
+        c = ws.cell(3, i, h)
+        c.font = Font(bold=True, color='FFFFFF')
+        c.fill = PatternFill('solid', fgColor=HDR_FILL)
+    nb = len(base)
+    cb, ce = L(3), L(2 + nb)
+    cbase, crep, cinc, cpct = (L(2 + nb + i) for i in (1, 2, 3, 4))
+    r = 4
+    for x in sorted(rows, key=lambda x: -(x.get('incr') or -1e18)):
+        ws.cell(r, 1, x['name'])
+        ws.cell(r, 2, str(x['code']))
+        if x.get('status') == 'ok':
+            for j, m in enumerate(base):
+                ws.cell(r, 3 + j, round(x['months'][m], 2)).number_format = '#,##0.00'
+            ws[f'{cbase}{r}'] = f'=AVERAGE({cb}{r}:{ce}{r})'
+            ws[f'{crep}{r}'] = round(x['report'], 2)
+            ws[f'{cinc}{r}'] = f'={crep}{r}-{cbase}{r}'
+            ws[f'{cpct}{r}'] = f'=IF({cbase}{r}>0,{cinc}{r}/{cbase}{r},"new")'
+            for c in (cbase, crep, cinc):
+                ws[f'{c}{r}'].number_format = '#,##0.00'
+            ws[f'{cpct}{r}'].number_format = '0.0%'
+            ts, tv = (x['top_subs'][0]['name'], round(x['top_subs'][0]['incr'], 2)) if x['top_subs'] else ('', None)
+            vs, vv = (x['top_svcs'][0]['name'], round(x['top_svcs'][0]['incr'], 2)) if x['top_svcs'] else ('', None)
+            col = 2 + nb + 5
+            for j, val in enumerate((ts, tv, vs, vv, round(x.get('one_off', 0), 2))):
+                c = ws.cell(r, col + j, val)
+                if isinstance(val, float):
+                    c.number_format = '#,##0.00'
+            ws.cell(r, col + 5, 'OK' + (' (one-off included)' if not x.get('usage_only', True) else ''))
+        else:
+            ws.cell(r, 2 + nb + 10, x.get('status_text') or x.get('status'))
+        r += 1
+    last = r - 1
+    ws.cell(r, 1, 'TOTAL').font = Font(bold=True)
+    for col in [L(3 + j) for j in range(nb)] + [cbase, crep, cinc]:
+        ws[f'{col}{r}'] = f'=SUM({col}4:{col}{last})'
+        ws[f'{col}{r}'].number_format = '#,##0.00'
+        ws[f'{col}{r}'].font = Font(bold=True)
+    ws[f'{cpct}{r}'] = f'=IF({cbase}{r}>0,{cinc}{r}/{cbase}{r},"new")'
+    ws[f'{cpct}{r}'].number_format = '0.0%'
+    for ci in range(1, len(hdr) + 1):
+        ws.cell(r, ci).fill = PatternFill('solid', fgColor=TOT_FILL)
+    ws.column_dimensions['A'].width = 44
+    ws.column_dimensions['B'].width = 16
+    for i in range(3, len(hdr) + 1):
+        ws.column_dimensions[L(i)].width = 15
+    ws.column_dimensions[L(2 + nb + 5)].width = 34
+    ws.column_dimensions[L(2 + nb + 7)].width = 30
+    ws.freeze_panes = 'C4'
+    ws.auto_filter.ref = f'A3:{L(len(hdr))}{max(last, 3)}'
+    sb = wb.create_sheet('By Subscription (all)')
+    piv = {}
+    for x in rows:
+        for k, v in (x.get('_subs') or {}).items():
+            piv[(x['name'], k)] = v
+    _sheet(sb, 'Every customer, every subscription. Same baseline, usage only.', ['Customer', 'SubscriptionName'], piv, base, month, [40, 40], 'C4')
+    wb.save(path)
+
+
+# ----------------------------------------------------------------------------- run
+def _run(user, month, nbase, only, refresh, exclude_one_off):
+    import cost_growth_cloud as CG
+    base = baseline_months(month, nbase)
+    months = base + [month]
+    out = _root() / month
+    out.mkdir(parents=True, exist_ok=True)
+    st = dict(status='running', user=user, month=month, base=base, only=only or '', error='', refresh=refresh,
+              started=dt.datetime.now().isoformat(timespec='seconds'), progress={'i': 0, 'n': 0, 'current': ''}, log=[])
+    save_state(st)
+    stop = threading.Event()
+    threading.Thread(target=CG._keep_awake, args=(stop,), daemon=True).start()
+    last_save = [0.0]
+
+    def log(*a, **k):
+        for ln in (' '.join(str(x) for x in a)).splitlines() or ['']:
+            st['log'] = (st.get('log') or [])[-300:] + [ln]
+        if time.time() - last_save[0] > 3:
+            last_save[0] = time.time()
+            save_state(st)
+    try:
+        C = CG._engine()
+        C.print = log
+        C.SCOPE_PREF[:] = ['enrollment']
+        C.COST_APIS = ('2021-10-01',) + tuple(v for v in C.COST_APIS if v != '2021-10-01')
+        tok = CG._token_getter(user)
+        tok()
+        az = C.Azure(token_fn=tok)
+        summary = run_all(C, az, CG.ACCOUNT, months, base, month, out, only, refresh, exclude_one_off, log, st)
+        st.update(status='done', finished=dt.datetime.now().isoformat(timespec='seconds'), summary=str(summary))
+        log('Finished.')
+    except BaseException as e:
+        logging.warning('incremental run failed: %s', traceback.format_exc()[-800:])
+        st.update(status='failed', finished=dt.datetime.now().isoformat(timespec='seconds'), error=str(e)[:500])
+    finally:
+        stop.set()
+        save_state(st)
+
+
+def run_all(C, az, account, months, base, month, out, only, refresh, exclude_one_off, log, st=None):
+    acct, profs = C.find_account(az, account)
+    acct_name = (acct.get('properties') or {}).get('displayName') or acct.get('name')
+    custs = C.list_customers(az, acct, profs, only or None)
+    log(f'{acct_name}: {len(custs)} active billing profile(s). Baseline {", ".join(base)}, report month {month}.')
+    pulled = dt.datetime.now().strftime('%Y-%m-%d %H:%M')
+    rows, pending = {}, list(custs)
+    for rnd in range(4):
+        later = []
+        if rnd:
+            log(f'Coming back to {len(pending)} customer(s) Azure throttled or could not read (round {rnd + 1}) ...')
+            if not getattr(az, 'fake', None):
+                time.sleep(60)
+        for i, c in enumerate(pending, 1):
+            if st is not None:
+                st['progress'] = {'i': len(rows) + 1, 'n': len(custs), 'current': c['name']}
+            log(f"[{len(rows) + 1}/{len(custs)}] {c['name']} ({c['code']})")
+            cache = out / 'cache' / safe(c['code'])
+            if refresh and rnd == 0 and cache.is_dir():
+                for f in cache.iterdir():
+                    try:
+                        f.unlink()
+                    except OSError:
+                        pass
+            try:
+                data = read_customer(C, az, c, months, str(cache), exclude_one_off)
+                an = analyse(data, base, month)
+                if not any(abs(v) > 0.005 for v in an['total']['months'].values()):
+                    rows[c['code']] = {'name': c['name'], 'code': c['code'], 'status': 'no_cost', 'status_text': 'No cost in these months'}
+                    log('    no cost in these months')
+                    continue
+                fn = f"{safe(c['name'])}_{month}_vs_baseline_incremental.xlsx"
+                customer_workbook(c, an, str(out / fn), pulled, acct_name)
+                T = an['total']
+                rows[c['code']] = {'name': c['name'], 'code': c['code'], 'status': 'ok', 'file': fn, 'months': T['months'],
+                                   'baseline': T['baseline'], 'report': T['report'], 'incr': T['incr'], 'pct': T['pct'],
+                                   'one_off': sum(an['one_off'].values()), 'usage_only': an['usage_only'],
+                                   'top_subs': an['top_subs'], 'top_svcs': an['top_svcs'], 'top_rgs': an['top_rgs'][:3],
+                                   'top_res': an['top_res'][:3], 'notes': an['notes'], '_subs': an['subs']}
+                log(f"    baseline {T['baseline']:,.0f}  {month} {T['report']:,.0f}  incremental {T['incr']:+,.0f}")
+            except C.Busy:
+                later.append(c)
+                log('    Azure is throttling this one; will come back to it')
+            except Exception as e:
+                if rnd < 3:
+                    later.append(c)
+                    log(f'    could not read: {str(e)[:200]}; will try again')
+                else:
+                    rows[c['code']] = {'name': c['name'], 'code': c['code'], 'status': 'failed', 'status_text': str(e)[:200]}
+        pending = later
+        if not pending:
+            break
+    for c in pending:
+        rows.setdefault(c['code'], {'name': c['name'], 'code': c['code'], 'status': 'failed', 'status_text': 'Azure throttled every time; run again later (finished customers are cached)'})
+    allrows = [rows[c['code']] for c in custs if c['code'] in rows]
+    sumname = f"All_customers_{month}_vs_baseline_incremental.xlsx"
+    summary_workbook(allrows, base, month, str(out / sumname), pulled, acct_name)
+    (out / 'summary.json').write_text(json.dumps({'account': acct_name, 'month': month, 'base': base, 'pulled': pulled,
+                                                  'summary_file': sumname,
+                                                  'customers': [{k: v for k, v in x.items() if k != '_subs'} for x in allrows]}, indent=1),
+                                      encoding='utf-8')
+    ok = sum(1 for x in allrows if x['status'] == 'ok')
+    log(f'Done: {ok} customer report(s), {sum(1 for x in allrows if x["status"] == "no_cost")} with no cost, '
+        f'{sum(1 for x in allrows if x["status"] == "failed")} not readable.')
+    return out / 'summary.json'
+
+
+def start_run(user, month=None, nbase=3, only='', refresh=False, exclude_one_off=True):
+    with _LOCK:
+        t = _JOB.get('thread')
+        if t and t.is_alive():
+            return False, 'A run is already going.'
+        month = month or last_complete_month()
+        if not re.fullmatch(r'\d{4}-\d{2}', month) or month > last_complete_month(dt.date.today() + dt.timedelta(days=31)):
+            return False, 'Pick a month in the past.'
+        nbase = max(1, min(int(nbase or 3), 12))
+        only = re.sub(r'[^A-Za-z0-9 ,._&()-]', '', str(only or ''))[:400]
+        t = threading.Thread(target=_run, args=(user, month, nbase, only, refresh, exclude_one_off), daemon=True)
+        _JOB['thread'] = t
+        t.start()
+        return True, 'Started.'
+
+
+def public_state():
+    st = load_state()
+    out = {k: st.get(k) for k in ('status', 'user', 'month', 'base', 'only', 'started', 'finished', 'error', 'progress')}
+    out['running'] = bool(_JOB.get('thread') and _JOB['thread'].is_alive())
+    out['log'] = (st.get('log') or [])[-80:]
+    out['default_month'] = last_complete_month()
+    out['reports'] = sorted([p.name for p in _root().iterdir() if p.is_dir() and (p / 'summary.json').is_file()], reverse=True)
+    return out
+
+
+def _summary(month):
+    p = _root() / month / 'summary.json'
+    return json.loads(p.read_text(encoding='utf-8')) if re.fullmatch(r'\d{4}-\d{2}', month or '') and p.is_file() else None
+
+
+# ----------------------------------------------------------------------------- HTTP
+def install(handler_cls):
+    if getattr(handler_cls, '_inc_installed', False):
+        return
+    real_get, real_post = handler_cls.do_GET, handler_cls.do_POST
+    GETS = ('/incremental-growth', '/ai/incremental/status', '/ai/incremental/summary', '/ai/incremental/file', '/ai/incremental/zip')
+
+    def send_file(self, name, b, ctype):
+        self.send_response(200)
+        self.send_header('Content-Type', ctype)
+        self.send_header('Content-Disposition', 'attachment; filename="' + name.replace('"', '') + '"')
+        self.send_header('Content-Length', str(len(b)))
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        self.wfile.write(b)
+
+    def do_GET(self):
+        path, _, qs = self.path.partition('?')
+        if path not in GETS:
+            return real_get(self)
+        if not self._user():
+            if path == '/incremental-growth':
+                self.send_response(302); self.send_header('Location', '/'); self.send_header('Content-Length', '0'); self.end_headers()
+                return
+            return self.send(401, {'error': 'Sign in first.'})
+        q = urllib.parse.parse_qs(qs)
+        month = (q.get('month') or [''])[0]
+        if path == '/incremental-growth':
+            return self.send_raw(200, PAGE.encode('utf-8'), 'text/html; charset=utf-8', 'no-store')
+        if path == '/ai/incremental/status':
+            return self.send(200, public_state())
+        s = _summary(month)
+        if not s:
+            return self.send(404, {'error': 'No report for that month yet.'})
+        if path == '/ai/incremental/summary':
+            return self.send(200, s)
+        d = _root() / month
+        if path == '/ai/incremental/file':
+            name = (q.get('name') or [''])[0]
+            allowed = {s['summary_file']} | {c.get('file') for c in s['customers'] if c.get('file')}
+            if name not in allowed or not (d / name).is_file():
+                return self.send(404, {'error': 'No such file.'})
+            return send_file(self, name, (d / name).read_bytes(), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
+            for name in [s['summary_file']] + [c['file'] for c in s['customers'] if c.get('file')]:
+                if (d / name).is_file():
+                    z.write(d / name, name)
+        return send_file(self, f'Incremental_growth_{month}_all_customers.zip', buf.getvalue(), 'application/zip')
+
+    def do_POST(self):
+        path = self.path.split('?', 1)[0]
+        if path != '/ai/incremental/start':
+            return real_post(self)
+        o = self.headers.get('Origin')
+        if o is not None and urllib.parse.urlparse(o).netloc != self.headers.get('Host'):
+            return self.send(403, {'error': 'Invalid origin'})
+        user = self._user()
+        if not user:
+            return self.send(401, {'error': 'Sign in first.'})
+        size = int(self.headers.get('Content-Length', '0') or 0)
+        try:
+            body = json.loads(self.rfile.read(size) or b'{}') if 0 <= size <= 4000 else {}
+        except ValueError:
+            body = {}
+        ok, msg = start_run(user, str(body.get('month') or '') or None, body.get('baseline') or 3, body.get('only') or '',
+                            bool(body.get('refresh')), body.get('exclude_one_off', True) is not False)
+        return self.send(200 if ok else 409, {'ok': ok, 'message': msg, 'state': public_state()})
+
+    handler_cls.do_GET = do_GET
+    handler_cls.do_POST = do_POST
+    handler_cls._inc_installed = True
+
+
+PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Incremental growth · Cloud Command Center</title>
+<style>
+:root{--bg:#060a14;--p:#0d1424;--p2:#111a2e;--line:#1e2a44;--t:#e2e8f0;--m:#94a3b8;--a:#22d3ee;--g:#4ade80;--r:#f87171}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--t);font:14px/1.45 'Segoe UI',system-ui,sans-serif}a{color:var(--a)}
+.wrap{padding:20px 26px 60px;max-width:1500px;margin:0 auto}
+.hero{background:linear-gradient(135deg,#0e2246,#0d1424);border:1px solid var(--line);border-radius:14px;padding:18px 20px}
+.hero h1{margin:0 0 4px;font-size:22px}.hero p{margin:0 0 12px;color:var(--m)}
+.ctl{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.ctl label{font-size:12px;color:var(--m)}
+input,select,button{font:inherit}input,select{background:var(--p2);border:1px solid var(--line);color:var(--t);border-radius:8px;padding:6px 8px}
+button{background:#0f766e;color:#fff;border:0;border-radius:8px;padding:7px 14px;cursor:pointer}button.sec{background:#334155}button:disabled{opacity:.5}
+.card{background:var(--p);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-top:14px}.card h3{margin:0 0 10px;font-size:14px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-top:14px}
+.k{background:var(--p);border:1px solid var(--line);border-radius:12px;padding:12px 14px}.k small{color:var(--m);font-size:11px;text-transform:uppercase}.k b{display:block;font-size:21px;margin-top:4px}
+table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:7px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}th:nth-child(-n+2),td:nth-child(-n+2){text-align:left}
+th{color:var(--m);font-size:12px;position:sticky;top:0;background:var(--p)}.tw{max-height:620px;overflow:auto}.up{color:var(--r)}.dn{color:var(--g)}
+td.w{white-space:normal;text-align:left;max-width:320px;color:var(--m);font-size:12px}
+#log{background:#030712;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:12px Consolas,monospace;max-height:220px;overflow:auto;white-space:pre-wrap;color:#a5b4c8}
+.bar{height:8px;background:#1e293b;border-radius:6px;overflow:hidden}.bar>div{height:100%;background:linear-gradient(90deg,#0f766e,#22d3ee)}
+.muted{color:var(--m)}.pill{padding:3px 10px;border-radius:12px;font-size:12px;background:#1e293b}
+</style></head><body><div class="wrap">
+<section class="hero"><h1>Incremental growth · every Seven Seas customer</h1>
+<p>Seven Seas technology (8372436B) billing profiles. For each customer: report month vs the average of the months before it, by subscription, resource group, service and resource, the same workbook as the Etihad Airways one. Actual cost, USD, usage only: one-off purchases are listed separately. Read-only, runs on Azure.</p>
+<div class="ctl"><label>Report month <input type="month" id="month"></label>
+<label>Baseline <select id="nb"><option value="3" selected>3 months before</option><option value="2">2 months</option><option value="6">6 months</option><option value="1">1 month</option></select></label>
+<label title="Leave empty for every active billing profile">Only these customers <input id="only" placeholder="names or profile IDs, comma separated" size="34"></label>
+<label><input type="checkbox" id="ex" checked> exclude one-off purchases</label>
+<label title="Read every customer again instead of the saved results"><input type="checkbox" id="refresh"> re-read</label>
+<button id="run">Run for all customers</button><span id="pill" class="pill">…</span></div></section>
+<div id="prog" class="card" style="display:none"><h3 id="ptitle">Running…</h3><div class="bar"><div id="pbar" style="width:0"></div></div><p class="muted" id="pnote"></p><div id="log"></div></div>
+<div id="none" class="card" style="display:none"><h3>No report for this month yet</h3><p class="muted">Press <b>Run for all customers</b>. About 40 billing profiles take roughly 30–90 minutes because Azure limits cost queries; you can close this page, the run continues on Azure.</p></div>
+<div id="res" style="display:none"><div class="kpis" id="kpis"></div>
+<div class="card"><div class="ctl"><h3 style="margin:0" id="rtitle"></h3><span style="flex:1"></span><button class="sec" id="sumdl">⬇ All-customer summary</button><button class="sec" id="zipdl">⬇ Every customer (zip)</button></div>
+<div class="tw"><table id="tbl"><thead></thead><tbody></tbody></table></div><p class="muted" id="foot"></p></div></div>
+</div><script>
+var $=function(s){return document.querySelector(s)},CUR=null;
+function esc(t){return String(t==null?'':t).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+function f0(v){return v==null?'–':(v<0?'-':'')+'$'+Math.abs(v).toLocaleString('en-US',{maximumFractionDigits:0})}
+function pc(v){return v==null?'new':(v>0?'+':'')+(v*100).toFixed(1)+'%'}
+function ML(m){var d=new Date(m+'-01T00:00:00');return d.toLocaleString('en-US',{month:'short'})+' '+String(d.getFullYear()).slice(2)}
+async function J(u,o){var r=await fetch(u,Object.assign({credentials:'same-origin'},o||{}));var j=null;try{j=await r.json()}catch(e){}return {s:r.status,j:j}}
+function dl(u){location.href=u}
+async function load(m){var r=await J('/ai/incremental/summary?month='+encodeURIComponent(m));if(r.s!==200){$('#res').style.display='none';$('#none').style.display='block';return}
+ $('#none').style.display='none';$('#res').style.display='block';var s=r.j,ok=s.customers.filter(function(c){return c.status=='ok'});
+ var B=ok.reduce(function(a,c){return a+c.baseline},0),R=ok.reduce(function(a,c){return a+c.report},0),O=ok.reduce(function(a,c){return a+(c.one_off||0)},0);
+ $('#kpis').innerHTML=[['Customers with cost',ok.length+' of '+s.customers.length],['Baseline ('+s.base.map(ML).join(', ')+')',f0(B)],[ML(s.month),f0(R)],['Incremental',(R-B>=0?'+':'')+f0(R-B)+' ('+pc(B?(R-B)/B:null)+')'],['One-off charges (excluded)',f0(O)]].map(function(k){return '<div class="k"><small>'+esc(k[0])+'</small><b>'+esc(k[1])+'</b></div>'}).join('');
+ $('#rtitle').textContent=ML(s.month)+' vs '+s.base.map(ML).join(' / ')+' average · read '+s.pulled;
+ $('#tbl tHead').innerHTML='<tr><th>Customer</th><th>Profile</th><th>Baseline</th><th>'+ML(s.month)+'</th><th>Incremental</th><th>%</th><th style="text-align:left">Main drivers</th><th></th></tr>';
+ var rows=s.customers.slice().sort(function(a,b){return (b.incr==null?-1e18:b.incr)-(a.incr==null?-1e18:a.incr)});
+ $('#tbl tBody').innerHTML=rows.map(function(c){if(c.status!='ok')return '<tr><td>'+esc(c.name)+'</td><td>'+esc(c.code)+'</td><td colspan="5" class="w">'+esc(c.status_text||c.status)+'</td><td></td></tr>';
+  var d=(c.top_subs||[]).slice(0,2).map(function(x){return esc(x.name)+' '+(x.incr>=0?'+':'')+f0(x.incr)}).concat((c.top_svcs||[]).slice(0,1).map(function(x){return 'service '+esc(x.name)+' '+(x.incr>=0?'+':'')+f0(x.incr)})).join(' · ');
+  return '<tr><td>'+esc(c.name)+'</td><td>'+esc(c.code)+'</td><td>'+f0(c.baseline)+'</td><td>'+f0(c.report)+'</td><td class="'+(c.incr>0?'up':'dn')+'">'+(c.incr>=0?'+':'')+f0(c.incr)+'</td><td>'+pc(c.pct)+'</td><td class="w">'+d+(c.usage_only?'':' · <i>one-off included</i>')+'</td><td><a href="/ai/incremental/file?month='+encodeURIComponent(s.month)+'&name='+encodeURIComponent(c.file)+'">⬇ Excel</a></td></tr>'}).join('');
+ $('#foot').textContent='Each customer workbook: Calculation, By Subscription, By Resource Group, By Service, By Resource, One-off charges. Formulas as in the Etihad workbook (baseline = AVERAGE, incremental = month − baseline).';
+ $('#sumdl').onclick=function(){dl('/ai/incremental/file?month='+encodeURIComponent(s.month)+'&name='+encodeURIComponent(s.summary_file))};
+ $('#zipdl').onclick=function(){dl('/ai/incremental/zip?month='+encodeURIComponent(s.month))}}
+async function state(){var r=await J('/ai/incremental/status'),s=r.j||{};var p=$('#pill');
+ p.textContent=s.running?'Running':s.status=='done'?'Updated '+String(s.finished||'').replace('T',' '):s.status=='failed'?'Last run failed':'Not run yet';
+ if(!$('#month').value)$('#month').value=s.month||s.default_month;$('#run').disabled=!!s.running;
+ var pr=$('#prog');if(s.running||s.status=='failed'){pr.style.display='block';var g=s.progress||{};$('#ptitle').textContent=s.running?'Running · '+(g.n?'customer '+g.i+' of '+g.n+(g.current?' · '+g.current:''):'starting…'):'Last run failed';
+  $('#pbar').style.width=(g.n?Math.round(100*g.i/g.n):3)+'%';$('#pnote').textContent=s.running?'Started '+String(s.started||'').replace('T',' ')+' by '+(s.user||'')+'. Runs on Azure; you can close this page.':(s.error||'');
+  var L=$('#log');L.textContent=(s.log||[]).join('\n');L.scrollTop=L.scrollHeight}else pr.style.display='none';
+ if(CUR!==$('#month').value||(s.status=='done'&&!s.running&&CUR!=='done:'+s.finished)){CUR=s.status=='done'?'done:'+s.finished:$('#month').value;load($('#month').value)}
+ setTimeout(state,s.running?4000:30000)}
+$('#month').onchange=function(){CUR=null;load($('#month').value)};
+$('#run').onclick=async function(){$('#run').disabled=true;var r=await J('/ai/incremental/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({month:$('#month').value,baseline:+$('#nb').value,only:$('#only').value,refresh:$('#refresh').checked,exclude_one_off:$('#ex').checked})});
+ if(r.s!==200)alert((r.j&&r.j.message)||'Could not start');state()};
+state();
+</script></body></html>"""

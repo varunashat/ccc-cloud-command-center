@@ -534,6 +534,11 @@ def main():
 
 import ai_assist  # noqa: E402
 ai_assist.install(Handler)
+try:
+    import incremental_cloud  # noqa: E402
+    incremental_cloud.install(Handler)
+except Exception as _e:  # the rest of the app must start even if this page cannot
+    print('incremental growth page not installed:', _e)
 
 
 if __name__ == '__main__':
