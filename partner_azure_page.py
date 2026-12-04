@@ -25,6 +25,7 @@ __CGNAV__
 <div class="hero"><div><h1>Partner Center Azure · Seven Seas (SS UAE)</h1>
 <p id="sub">Every Azure customer, EA or CSP, month by month and service by service. Source: Partner Center Azure usage (ACR, USD).</p></div>
 <div><a class="btn s" href="/cost-growth">Cost Growth (daily)</a> <a class="btn" href="/ai/partner-azure/download">Download Excel</a></div></div>
+<div class="card"><h2>Partner Center refresh</h2><p class="note" id="partnersync" role="status">Checking refresh status…</p></div>
 <div class="kpis" id="kpis"></div>
 <div class="card"><div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px"><h2>Filters</h2>
 <div><span class="seg" id="seg"><button data-v="All" class="on">All</button><button data-v="EA">EA</button><button data-v="CSP">CSP</button><button data-v="Mixed">Mixed</button><button data-v="Other">Other</button><button data-v="Unmapped">Unmapped</button></span>
@@ -50,6 +51,11 @@ function pct(a,b){return b>0?(a-b)/b*100:null}
 function pc(v){return v==null?'<span class="note">n/a</span>':'<span class="'+(v>=0?'up':'dn')+'">'+(v>=0?'+':'')+v.toFixed(1)+'%</span>'}
 function load(){fetch('/ai/partner-azure/data',{cache:'no-store'}).then(function(r){return r.ok?r.json():null}).then(function(d){D=d;render();status()}).catch(function(){render()})}
 function status(){fetch('/ai/partner-azure/status').then(function(r){return r.json()}).then(function(s){
+ var a=s.sync||{}, m=s.months||[];
+ $('partnersync').textContent=(a.message||'Automatic Partner Center pull is not configured.')
+   +(a.checked_at?' Last check: '+a.checked_at+'.':'')
+   +(m.length?' CCC data through: '+mon(m[m.length-1])+'.':' No data imported.')
+   +(a.data_through?' Latest queued export through: '+mon(a.data_through)+'.':'');
  var h='<table><tr><th class="l">File</th><th>Months</th><th>Rows</th><th>Added (UTC)</th><th>Services</th><th>Attribution</th><th></th></tr>';
  (s.files||[]).forEach(function(f){h+='<tr><td class="l">'+esc(f.file)+(f.warnings&&f.warnings.length?'<div class="note">'+esc(f.warnings.join(' '))+'</div>':'')+'</td><td>'+esc(f.months[0]||'')+' → '+esc(f.months[f.months.length-1]||'')+'</td><td>'+fx(f.rows)+'</td><td>'+esc(f.added.replace('T',' '))+'</td><td>'+(f.has_services?'yes':'no')+'</td><td>'+(f.has_attrib?'yes':'no')+'</td><td><button class="btn s" data-rm="'+f.id+'">Remove</button></td></tr>'});
  $('files').innerHTML=(s.files||[]).length?h+'</table>':'<p class="note">No files yet.</p>';
@@ -87,6 +93,11 @@ function render(){
  var top=Object.keys(sv).sort(function(a,b){return sv[b]-sv[a]}).slice(0,10),sm=sv[top[0]]||1;
  $('topsvc').innerHTML=top.map(function(s){return '<div style="margin:6px 0"><div style="display:flex;justify-content:space-between"><span>'+esc(s)+'</span><b>$'+fm(sv[s])+'</b></div><div style="height:6px;background:#1c2946;border-radius:4px"><div style="height:6px;width:'+(sv[s]/sm*100)+'%;background:#4da3ff;border-radius:4px"></div></div></div>'}).join('');
  // customers
+ var a=s.sync||{}, m=s.months||[];
+ $('partnersync').textContent=(a.message||'Automatic Partner Center pull is not configured.')
+   +(a.checked_at?' Last check: '+a.checked_at+'.':'')
+   +(m.length?' CCC data through: '+mon(m[m.length-1])+'.':' No data imported.')
+   +(a.data_through?' Latest queued export through: '+mon(a.data_through)+'.':'');
  var h='<table><tr><th class="l">Customer</th><th class="l">Agreement</th><th class="l">Enrollment</th>'+M.map(function(m){return '<th>'+mon(m)+'</th>'}).join('')+'<th>Total</th><th>MoM</th></tr>';
  R.forEach(function(c){h+='<tr class="c" data-id="'+esc(c.id)+'"><td class="l">'+(open[c.id]?'▾ ':'▸ ')+esc(c.name)+'</td><td class="l"><span class="pill '+c.cls+'">'+c.cls+'</span></td><td class="l">'+esc(c.enroll.join(', '))+'</td>'+
   M.map(function(m){return '<td>'+(c.by_month[m]?fx(c.by_month[m]):'')+'</td>'}).join('')+'<td><b>'+fx(c.total)+'</b></td><td>'+pc(c.mom)+'</td></tr>';

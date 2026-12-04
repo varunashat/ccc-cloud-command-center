@@ -427,7 +427,12 @@ def export_xlsx(data, path):
 def public_state():
     d = load_data() or {}
     idx = _load_index()
-    return {'has_data': bool(d.get('customers')), 'generated': d.get('generated'), 'files': idx, 'months': d.get('months', []),
+    try:
+        raw = json.loads((_root() / 'partner-insights-sync.json').read_text(encoding='utf-8'))
+        sync = {k: raw[k] for k in ('state', 'message', 'checked_at', 'queued_at', 'data_through') if k in raw}
+    except (OSError, ValueError, TypeError):
+        sync = {}
+    return {'has_data': bool(d.get('customers')), 'generated': d.get('generated'), 'files': idx, 'months': d.get('months', []), 'sync': sync,
             'next_data': 'Partner Center refreshes the Azure usage report after the 5th of each month.',
             'inbox': 'reports/partner-azure/inbox on the app share'}
 
