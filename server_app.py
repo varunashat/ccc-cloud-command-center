@@ -24,6 +24,7 @@ import tam_proxy
 import supervisor
 import hub_jobs
 import hub_chat
+import hub_chat_task
 import hub_report
 import deploy_chat
 import browser_agent
@@ -353,7 +354,7 @@ class Handler(app.Handler):
         if self.path == '/':
             self._local_dms_dashboard = True
             page = (app.ROOT / 'dashboard.html').read_text(encoding='utf-8').replace('__TOKEN__', app.TOKEN)
-            boot = ('<script>window.CCC_SERVER=' + json.dumps({'user': current_user(), 'bookmarklet': bookmarklet_href()}) + '</script>')
+            boot = ('<script>window.CCC_SERVER=' + json.dumps({'user': current_user(), 'bookmarklet': bookmarklet_href(), 'chatTasksEnabled': hub_chat_task.enabled()}) + '</script>')
             script = (app.ROOT / 'supervisor.js').read_text(encoding='utf-8') + '\n' + (app.ROOT / 'hub_workspace.js').read_text(encoding='utf-8')
             page += '<script>' + script + '</script>'
             return self.send(200, page.replace('<script>', boot + '<script>', 1), 'text/html')

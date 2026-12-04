@@ -5,6 +5,7 @@ import uuid
 
 import ai_assist
 import hub_jobs as hub
+import hub_chat_task
 from supervisor import read, save
 
 LOCK = threading.Lock()
@@ -39,6 +40,11 @@ def dispatch(owner, body, call):
             raise ValueError('Conversation unavailable in this customer scope.')
         if action == 'open':
             return conversation
+        if action in hub_chat_task.ACTIONS:
+            response = hub_chat_task.handle(owner, conversation, body, call)
+            if action == 'plan-task':
+                save(path, conversation)
+            return response
         if action != 'message' or body.get('consent') is not True:
             raise ValueError('Confirm the Azure model request.')
         text = body.get('message')
@@ -66,7 +72,8 @@ def dispatch(owner, body, call):
         )
         messages = [{'role': 'system', 'content': system},
                     {'role': 'user', 'content': 'Authorized saved evidence: ' + json.dumps(evidence)[:45000]}]
-        messages.extend({'role': item['role'], 'content': item['content']} for item in conversation['messages'])
+        messages.extend({'role': item['role'], 'content': item['content']} for item in conversation['messages']
+                        if not item.get('task_message'))
         messages.append({'role': 'user', 'content': text})
         answer, model = ai_assist.chat(messages, max_tokens=1800)
         at = hub.now()
