@@ -302,7 +302,7 @@ svg text{fill:#94a3b8;font-size:11px}
 <button id="run">Run now</button><button id="dl" class="sec" disabled>⬇ Excel</button></div></section>
 <div id="prog" class="card" style="display:none"><h3 id="ptitle">Running…</h3><div class="bar"><div id="pbar" style="width:0"></div></div><p class="muted" id="pnote"></p><div id="log"></div></div>
 <div id="empty" class="card" style="display:none"><h3>No report yet</h3><p class="muted">Press <b>Run now</b>. All ~50 customers take 1–3 hours because Azure limits cost queries; you can close this page, the run continues on Azure and the results appear here.</p></div>
-<section id="daily-cost" hidden><h3>Daily actual spend · subscription pilot</h3><p id="daily-cost-status" role="status"></p>
+<section id="daily-cost" hidden><h3>Daily actual spend · single-scope pilot</h3><p id="daily-cost-status" role="status"></p>
 <div class="tw"><table><thead><tr><th>Usage date (UTC)</th><th>Currency</th><th>Actual cost</th></tr></thead><tbody id="daily-cost-days"></tbody></table></div></section>
 <div id="body" style="display:none">
 <div class="kpis" id="kpis"></div>
@@ -397,7 +397,7 @@ state();
 fetch('/ai/cost-growth/daily',{cache:'no-store'}).then(function(r){return r.ok?r.json():null}).then(function(d){
  if(!d)return;
  $('#daily-cost').hidden=false;
- var messages={waiting:'Waiting for the first scheduled pull.', access_or_scope:'Azure access or the configured subscription could not be verified.',
+ var messages={waiting:'Waiting for the first scheduled pull.', access_or_scope:'Azure access or the configured billing scope could not be verified.',
   error:'Refresh failed; figures, if shown, are from the last successful pull.', no_data:'Azure returned no spend rows for this period.',
   ok:'Actual cost, not Partner Center ACR.'};
  $('#daily-cost-status').textContent=(d.profile?d.profile+'. ':'')+(messages[d.status]||'Refresh status unavailable.')

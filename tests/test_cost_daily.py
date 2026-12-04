@@ -92,3 +92,37 @@ class Tests(unittest.TestCase):
                         self.assertIn(b'Daily actual spend',res.read())
                 finally:
                     server.shutdown()
+
+    def test_ea_only_queries_approved_uae_enrollment(self):
+        parent = '/providers/Microsoft.Billing/billingAccounts/pcn.fake123'
+        scope = '/providers/Microsoft.Billing/billingAccounts/1234567'
+        path_list = parent + '/billingProfiles'
+        calls = []
+        def fixture(path, payload=None):
+            calls.append((path, payload))
+            if path.startswith(path_list + '?'):
+                return {'value': [{'id': path_list + '/1234567'}, {'id': path_list + '/2345678'}]}
+            if path.startswith(scope + '?'):
+                return {'id': scope, 'properties': {'displayName': 'Synthetic UAE pilot',
+                        'agreementType': 'EnterpriseAgreement', 'accountStatus': 'Active',
+                        'enrollmentDetails': {'countryCode':'AE '}}}
+            return api(path.replace(scope, '/subscriptions/' + SUB), payload)
+        result = d.read_daily(fixture, TEN, 'ea:pcn.fake123:1234567', NOW.date())
+        self.assertTrue(calls[-1][0].startswith(scope + '/providers/Microsoft.CostManagement/query'))
+        self.assertEqual(result['profile'], 'Synthetic UAE pilot')
+        self.assertEqual(len(calls), 3)
+        with self.assertRaises(d.Denied):
+            d.read_daily(fixture,TEN,'ea:pcn.fake123:5555555',NOW.date())
+
+    def test_ea_never_queries_non_uae_billing(self):
+        root = '/providers/Microsoft.Billing/billingAccounts/'
+        calls = []
+        def fixture(path, payload=None):
+            calls.append(path)
+            if len(calls) == 1:
+                return {'value':[{'id':root+'pcn.fake123/billingProfiles/1234567'}]}
+            return {'id':root+'1234567','properties': {'agreementType':'EnterpriseAgreement',
+                    'accountStatus':'Active','enrollmentDetails':{'countryCode':'US'}}}
+        with self.assertRaises(d.Denied):
+            d.read_daily(fixture,TEN,'ea:pcn.fake123:1234567',NOW.date())
+        self.assertEqual(len(calls),2)

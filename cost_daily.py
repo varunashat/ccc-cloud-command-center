@@ -1,4 +1,4 @@
-"""Opt-in single-subscription daily actual cost pilot. No web-triggered writes."""
+"""Opt-in single-scope daily actual cost pilot. No web-triggered writes."""
 import datetime as dt
 from decimal import Decimal, InvalidOperation
 import hashlib
@@ -8,13 +8,15 @@ from pathlib import Path
 import re
 import tempfile
 from urllib.error import HTTPError
+from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 ARM = 'https://management.azure.com'
 SUBSCRIPTION_API = '2022-12-01'
 GUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 QUERY_API = '2021-10-01'
-MAX_RESPONSE = 256 * 1024
+EA = re.compile(r"ea:(pcn\.[a-z0-9]+):([0-9]{5,15})")
+MAX_RESPONSE = 512 * 1024
 
 
 class Denied(Exception):
@@ -46,9 +48,11 @@ def config():
     owner = os.environ.get('CCC_DAILY_SPEND_OWNER', '').strip().lower()
     tenant = os.environ.get('CCC_DAILY_SPEND_TENANT', '').strip().lower()
     subscription = os.environ.get('CCC_DAILY_SPEND_SUBSCRIPTION', '').strip().lower()
-    if not (GUID.fullmatch(tenant) and GUID.fullmatch(subscription) and '@' in owner):
+    ea = os.environ.get('CCC_DAILY_SPEND_EA', '').strip().lower()
+    if ('@' not in owner or not GUID.fullmatch(tenant) or bool(subscription) == bool(ea)
+            or (subscription and not GUID.fullmatch(subscription)) or (ea and not EA.fullmatch('ea:' + ea))):
         return None
-    return owner, tenant, subscription
+    return owner, tenant, subscription or 'ea:' + ea
 
 
 def state_path(root, settings):
@@ -65,14 +69,52 @@ def read_state(root, settings, viewer):
         return {'status': 'waiting'}
 
 
-def read_daily(call, tenant, subscription, today):
-    if not (GUID.fullmatch(tenant) and GUID.fullmatch(subscription)):
+def _enrollment(call, parent, enrollment):
+    prefix = '/providers/Microsoft.Billing/billingAccounts/'
+    listings = prefix + parent + '/billingProfiles'
+    page_path = listings + '?api-version=2024-08-01-preview'
+    identity = listings + '/' + enrollment
+    found = None
+    for _ in range(5):
+        page = call(page_path)
+        found = next((p for p in page.get('value', [])
+                      if str(p.get('id', '')).lower().rstrip('/') == identity.lower()), None)
+        if found is not None or not page.get('nextLink'):
+            break
+        link = urlsplit(page['nextLink'])
+        if (link.scheme, link.netloc, link.path.lower()) != ('https', 'management.azure.com', listings.lower()) or link.fragment:
+            raise Denied()
+        page_path = listings + '?' + link.query
+    if found is None:
         raise Denied()
-    scope = '/subscriptions/' + subscription
-    found = call(scope + '?api-version=' + SUBSCRIPTION_API)
-    if (str(found.get('id', '')).lower().rstrip('/') != scope
-            or str(found.get('tenantId', '')).lower() != tenant
-            or found.get('state') != 'Enabled'):
+    scope = prefix + enrollment
+    account = call(scope + '?api-version=2024-04-01')
+    props = account.get('properties') or {}
+    details = props.get('enrollmentDetails') or {}
+    status = props.get('accountStatus') or details.get('status')
+    if (str(account.get('id', '')).lower().rstrip('/') != scope.lower()
+            or str(props.get('agreementType', '')).lower() != 'enterpriseagreement'
+            or str(status).lower() != 'active'
+            or str(details.get('countryCode', '')).strip().upper() != 'AE'):
+        raise Denied()
+    return scope, str(props.get('displayName') or enrollment)[:160]
+
+
+def read_daily(call, tenant, source, today):
+    if not GUID.fullmatch(tenant):
+        raise Denied()
+    ea = EA.fullmatch(source)
+    if ea:
+        scope, label = _enrollment(call, *ea.groups())
+    elif GUID.fullmatch(source):
+        scope = '/subscriptions/' + source
+        found = call(scope + '?api-version=' + SUBSCRIPTION_API)
+        if (str(found.get('id', '')).lower().rstrip('/') != scope
+                or str(found.get('tenantId', '')).lower() != tenant
+                or found.get('state') != 'Enabled'):
+            raise Denied()
+        label = str(found.get('displayName') or source)[:160]
+    else:
         raise Denied()
     end = today - dt.timedelta(days=1)
     start = end - dt.timedelta(days=30)
@@ -110,7 +152,7 @@ def read_daily(call, tenant, subscription, today):
                 raise ValueError('Invalid cost or currency')
             key = date.isoformat(), cur
             costs[key] = costs.get(key, Decimal(0)) + amount
-    return {'profile': str(found.get('displayName') or subscription)[:160],
+    return {'profile': label,
             'window_start': str(start), 'window_end': str(end),
             'data_through': max((key[0] for key in costs), default=None),
             'days': [{'date': day, 'currency': cur, 'amount': format(v.quantize(Decimal('0.01')), 'f')}
@@ -118,7 +160,7 @@ def read_daily(call, tenant, subscription, today):
 
 
 def run(root, settings, get_token, now=None):
-    owner, tenant, subscription = settings
+    owner, tenant, source = settings
     checked = (now or dt.datetime.now(dt.timezone.utc))
     last = read_state(root, settings, owner) or {}
     state = {'checked_at': checked.isoformat(), 'status': 'error'}
@@ -129,7 +171,7 @@ def run(root, settings, get_token, now=None):
             raise Denied() from None
         if not token:
             raise Denied()
-        fresh = read_daily(lambda path, payload=None: _arm(token, path, payload), tenant, subscription, checked.date())
+        fresh = read_daily(lambda path, payload=None: _arm(token, path, payload), tenant, source, checked.date())
         state.update(fresh, status='ok' if fresh['days'] else 'no_data')
     except Denied:
         state['status'] = 'access_or_scope'
