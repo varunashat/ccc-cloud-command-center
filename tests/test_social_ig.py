@@ -137,7 +137,7 @@ def test_publish_flow_reel_and_status_polling(monkeypatch, home):
     done = S.tick()
     assert done['status'] == 'published' and done['published_id'] == 'media9'
     create = [s for s in seen if s[1].endswith('/media')][0][2]
-    assert create['media_type'] == 'REELS' and create['video_url'].startswith('https://acct.blob') and 'AI-generated content' in create['caption'] and '#ai' in create['caption']
+    assert create['media_type'] == 'REELS' and create['video_url'].startswith('https://acct.blob') and 'AI-generated' not in create['caption'] and create['caption'] == 'cap\n\n#ai'
     assert ('DEL', 'ig/%s.mp4' % ('a' * 12), None) in seen
     assert S.tick() is None
 
@@ -258,9 +258,41 @@ def test_azure_image_video_uses_image_deployment_and_ffmpeg(home, monkeypatch):
     post = S._new_post('reel', 'generated', {'video_prompt': 'sunrise'}, [], True, 'generating')
     S._put_posts([post])
     out, cost = S.azure_video(post['id'])
-    assert out.stat().st_size > 1000 and len(calls) == 3
+    assert out.stat().st_size > 1000 and len(calls) == 4          # 20 s default / 6 s per scene
     assert calls[0][0] == 'https://ccc-x.openai.azure.com/openai/v1/images/generations' and calls[0][1]['model'] == 'ccc-image'
     assert not list(out.parent.glob(post['id'] + '_s*'))
+
+
+def test_ai_video_gets_a_voice_over_and_runs_as_long_as_it(home, monkeypatch):
+    import shutil, subprocess, base64
+    if not shutil.which('ffmpeg'):
+        pytest.skip('ffmpeg not installed here')
+    monkeypatch.setenv('CCC_IMAGE_DEPLOYMENT', 'ccc-image')
+    monkeypatch.setenv('CCC_IMAGE_ENDPOINT', 'https://ccc-x.openai.azure.com')
+    monkeypatch.setenv('CCC_TTS_DEPLOYMENT', 'ccc-tts')
+    monkeypatch.setattr(S, 'ffmpeg_bin', lambda: shutil.which('ffmpeg'))
+    import ai_assist
+    monkeypatch.setattr(ai_assist, '_auth_headers', lambda: {'api-key': 'k'})
+    monkeypatch.setattr(ai_assist, 'chat', lambda m, mt, dep=None: (json.dumps({'scenes': ['a', 'b', 'c', 'd', 'e']}) if 'scenes' in m[0]['content'] else 'Hello friends, welcome to Mannu Ki Duniya.', 'gpt'))
+    jpg, mp3 = home / 'src.jpg', home / 'v.mp3'
+    subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=red:s=1024x1536', '-frames:v', '1', str(jpg)], check=True)
+    subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=25', str(mp3)], check=True)
+    calls = []
+    def http(method, url, payload=None, headers=None, **k):
+        calls.append(url)
+        if url.endswith('/audio/speech'):
+            assert payload['model'] == 'ccc-tts' and 'AI' not in payload['input']
+            return mp3.read_bytes()
+        return {'data': [{'b64_json': base64.b64encode(jpg.read_bytes()).decode()}]}
+    monkeypatch.setattr(S, '_http', http)
+    post = S._new_post('reel', 'generated', {'video_prompt': 'sunrise', 'caption': 'Hi'}, [], True, 'generating')
+    S._put_posts([post])
+    out, _ = S.azure_video(post['id'])
+    r = subprocess.run(['ffmpeg', '-i', str(out)], capture_output=True, text=True)
+    assert 'Audio: aac' in r.stderr                         # the video has sound
+    assert S.media_seconds(out) >= 25                      # and lasts as long as the voice-over (25 s > 20 s setting)
+    assert sum(1 for u in calls if u.endswith('/images/generations')) == 5   # ceil(26 / 6)
+    assert S.caption_text({'caption': 'Hi', 'hashtags': ['x'], 'ai_generated': True}) == 'Hi\n\n#x'
 
 
 def test_free_zoom_video_from_photo(home, monkeypatch):

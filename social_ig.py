@@ -38,7 +38,10 @@ GRAPH = os.environ.get('CCC_IG_GRAPH', 'https://graph.facebook.com/v23.0')  # un
 MAX_BODY = 60_000_000
 SECRET_NAME = 'ccc-instagram-credentials'
 PID = re.compile(r'^[a-f0-9]{12}$')
-DEFAULTS = {'mode': 'approve', 'window': '09:00-21:00', 'timezone': 'Asia/Dubai', 'max_per_day': 2, 'clips': 1, 'daily_video_cap': 3}
+DEFAULTS = {'mode': 'approve', 'window': '09:00-21:00', 'timezone': 'Asia/Dubai', 'max_per_day': 2, 'clips': 1, 'daily_video_cap': 3,
+            'video_seconds': 20, 'voiceover': True, 'voice': 'coral'}
+VOICES = ('alloy', 'ash', 'ballad', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer', 'verse')
+SCENE_SECONDS = 6.0          # each still is shown for this long (zoom), so a 5-minute video needs ~50 scenes
 IMG_EXT = {'image/jpeg': 'jpg', 'image/png': 'png'}
 VID_EXT = {'video/mp4': 'mp4', 'video/quicktime': 'mov'}
 TOKEN_REFRESH_DAYS = 20
@@ -469,60 +472,178 @@ def azure_image(prompt):
     return base64.b64decode(b64)
 
 
-SCENES_SYSTEM = ('Split the idea into 4 consecutive visual scenes for a short vertical social video. Return ONLY a JSON object {"scenes": [4 strings]}. '
-                 'Each scene is one vivid still-image prompt, 30 words max, same style and colour palette across scenes, no real people, no logos, no text in the image, no copyrighted characters.')
+SCENES_SYSTEM = ('Split the idea into %d consecutive visual scenes for a vertical social video. Return ONLY a JSON object {"scenes": [%d strings]}. '
+                 'Each scene is one vivid still-image prompt, 30 words max, same style, characters and colour palette across scenes, the story moving forward, '
+                 'no real people, no logos, no text in the image, no copyrighted characters.')
+SCRIPT_SYSTEM = ('Write the voice-over for a vertical Instagram video. Return ONLY the words to be spoken, no stage directions, no emojis, no hashtags. '
+                 'Language and tone: match the caption (English or easy Hinglish written in Latin letters). About %d words, so it lasts about %d seconds. '
+                 'Do not say that it is AI-made. Never invent facts about real people or brands.')
 
 
-def make_scenes(prompt):
+def make_scenes(prompt, n=4):
+    """n scene prompts (asked in batches of up to 12 so long videos keep one story)."""
     import ai_assist
-    answer, _ = ai_assist.chat([{'role': 'system', 'content': SCENES_SYSTEM}, {'role': 'user', 'content': prompt}], 700)
-    m = re.search(r'\{.*\}', answer or '', re.S)
-    try:
-        raw = json.loads(m.group(0)).get('scenes') if m else []
-    except ValueError:
-        raw = []
-    sc = [str(x)[:400] for x in (raw or []) if str(x).strip()][:4]
-    return sc or [prompt]
+    out = []
+    while len(out) < n:
+        k = min(12, n - len(out))
+        ctx = prompt if not out else prompt + '\nScenes so far (continue the story, do not repeat): ' + ' | '.join(out[-6:])
+        answer, _ = ai_assist.chat([{'role': 'system', 'content': SCENES_SYSTEM % (k, k)}, {'role': 'user', 'content': ctx}], 1400)
+        m = re.search(r'\{.*\}', answer or '', re.S)
+        try:
+            raw = json.loads(m.group(0)).get('scenes') if m else []
+        except ValueError:
+            raw = []
+        got = [str(x)[:400] for x in (raw or []) if str(x).strip()][:k]
+        if not got:
+            break
+        out += got
+    out = out or [prompt]
+    while len(out) < n:                         # model returned fewer: reuse the story in order
+        out.append(out[len(out) % max(1, len(out))])
+    return out[:n]
 
 
-def join_clips(clips, out, fade=0.6):
-    """Crossfade vertical clips into one mp4."""
+def make_script(post, seconds):
+    import ai_assist
+    words = max(8, int(seconds * 2.4))
+    answer, _ = ai_assist.chat([{'role': 'system', 'content': SCRIPT_SYSTEM % (words, int(seconds))},
+                                {'role': 'user', 'content': 'Idea: %s\nCaption: %s' % (post.get('idea', ''), post.get('caption', ''))}], min(4000, words * 3 + 200))
+    return re.sub(r'\s+', ' ', (answer or '').replace('#', '')).strip()
+
+
+def tts(text, out):
+    """Voice-over from the Azure OpenAI text-to-speech deployment (bills to Azure). Long text is spoken in parts and joined."""
+    import ai_assist
+    dep = env('CCC_TTS_DEPLOYMENT')
+    if not dep:
+        return None
+    voice = settings().get('voice') if settings().get('voice') in VOICES else 'coral'
+    parts, cur = [], ''
+    for sent in re.split(r'(?<=[.!?])\s+', text):
+        if len(cur) + len(sent) > 3500 and cur:
+            parts.append(cur)
+            cur = ''
+        cur = (cur + ' ' + sent).strip()
+    if cur:
+        parts.append(cur)
+    files = []
+    for i, t in enumerate(parts):
+        audio = None
+        for attempt in range(6):
+            try:
+                audio = _http('POST', (env('CCC_TTS_ENDPOINT').rstrip('/') or image_base()) + '/openai/v1/audio/speech',
+                              {'model': dep, 'input': t, 'voice': voice, 'response_format': 'mp3',
+                               'instructions': 'Warm, friendly, upbeat social-media narrator.'}, ai_assist._auth_headers(), timeout=300, raw=True)
+                break
+            except RuntimeError as e:
+                if 'HTTP 429' not in str(e) or attempt == 5:
+                    raise
+                time.sleep(20)
+        f = out.with_name(out.stem + '_%d.mp3' % i)
+        f.write_bytes(audio)
+        files.append(f)
+    if len(files) == 1:
+        files[0].replace(out)
+    else:
+        lst = out.with_suffix('.txt')
+        lst.write_text(''.join("file '%s'\n" % f for f in files), encoding='utf-8')
+        _ff(['-f', 'concat', '-safe', '0', '-i', str(lst), '-c', 'copy', str(out)])
+        lst.unlink(missing_ok=True)
+        for f in files:
+            f.unlink(missing_ok=True)
+    return out
+
+
+def media_seconds(path):
+    r = subprocess.run([ffmpeg_bin(), '-i', str(path)], capture_output=True, text=True, timeout=60)
+    m = re.search(r'Duration: (\d+):(\d+):([\d.]+)', r.stderr or '')
+    return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3)) if m else 0.0
+
+
+def _ff(args, timeout=1200):
+    """Run ffmpeg; on failure raise with ffmpeg's own last lines (not just the command)."""
+    r = subprocess.run([ffmpeg_bin(), '-y', '-loglevel', 'error'] + args, capture_output=True, text=True, timeout=timeout)
+    if r.returncode != 0:
+        why = (r.stderr or '').strip().splitlines()[-3:]
+        raise RuntimeError('ffmpeg stopped (%s): %s' % ('out of memory' if r.returncode in (-9, 137) else 'code %s' % r.returncode,
+                                                         ' / '.join(why) or 'no message'))
+    return r
+
+
+def add_audio(video, audio, out):
+    """Voice-over on the video; the video is never cut, missing audio is silence."""
+    _ff(['-i', str(video), '-i', str(audio), '-filter_complex', '[1:a]apad[a]', '-map', '0:v', '-map', '[a]', '-c:v', 'copy',
+         '-c:a', 'aac', '-b:a', '160k', '-shortest', '-movflags', '+faststart', str(out)])
+
+
+def join_clips(clips, out, fade=0.6, seg=4.0):
+    """Join vertical clips into one mp4: crossfades for short videos, a plain join (low memory) for long ones or if a crossfade fails."""
     if len(clips) == 1:
         shutil.copy(clips[0], out)
         return
-    cmd = [ffmpeg_bin(), '-y', '-loglevel', 'error']
-    for c in clips:
-        cmd += ['-i', str(c)]
-    seg = 4.0
-    parts, last, off = [], '[0:v]', 0.0
-    for i in range(1, len(clips)):
-        off += seg - fade
-        tag = '[v%d]' % i
-        parts.append('%s[%d:v]xfade=transition=fade:duration=%s:offset=%.2f%s' % (last, i, fade, off, tag))
-        last = tag
-    cmd += ['-filter_complex', ';'.join(parts), '-map', last, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(out)]
-    subprocess.run(cmd, check=True, timeout=600)
+    if len(clips) <= 6:
+        args = []
+        for c in clips:
+            args += ['-i', str(c)]
+        parts, last, off = [], '[0:v]', 0.0
+        for i in range(1, len(clips)):
+            off += seg - fade
+            tag = '[v%d]' % i
+            parts.append('%s[%d:v]xfade=transition=fade:duration=%s:offset=%.2f%s' % (last, i, fade, off, tag))
+            last = tag
+        try:
+            _ff(args + ['-filter_complex', ';'.join(parts), '-map', last, '-c:v', 'libx264', '-preset', 'veryfast', '-threads', '2',
+                        '-pix_fmt', 'yuv420p', '-movflags', '+faststart', str(out)])
+            return
+        except Exception:
+            logging.warning('crossfade failed, joining without it', exc_info=True)
+    lst = Path(str(out) + '.txt')
+    lst.write_text(''.join("file '%s'\n" % c for c in clips), encoding='utf-8')
+    try:
+        _ff(['-f', 'concat', '-safe', '0', '-i', str(lst), '-c', 'copy', '-movflags', '+faststart', str(out)])
+    finally:
+        lst.unlink(missing_ok=True)
 
 
 def azure_video(pid):
-    """AI video on Azure only: image model scenes, then ffmpeg zoom and crossfade."""
-    prompt = _find(posts(), pid)['video_prompt'] or _find(posts(), pid)['idea']
+    """AI video on Azure only: image-model scenes with slow zoom, joined, plus an Azure text-to-speech voice-over."""
+    post = _find(posts(), pid)
+    prompt = post['video_prompt'] or post['idea']
+    st = settings()
     m = root() / 'media'
-    scenes = make_scenes(prompt)
+    want = max(6, min(900, int(post.get('seconds') or st.get('video_seconds') or 20)))
+    voice = None
+    if st.get('voiceover', True) and env('CCC_TTS_DEPLOYMENT'):
+        try:
+            voice = tts(make_script(post, want), m / (pid + '_voice.mp3'))
+        except Exception as e:                       # a video without voice is better than no video
+            logging.warning('voice-over failed', exc_info=True)
+            log('voice-failed', pid, error=e)
+    if voice:
+        want = max(want, min(900, media_seconds(voice) + 1.0))
+    n = max(1, int(-(-want // SCENE_SECONDS)))
+    scenes = make_scenes(prompt, n)
     clips, cost = [], 0.0
     for i, sc in enumerate(scenes):
+        _patch(pid, error='', progress='scene %d of %d' % (i + 1, len(scenes)))
         img = m / ('%s_s%d.png' % (pid, i))
         img.write_bytes(azure_image(sc))
         clip = m / ('%s_s%d.mp4' % (pid, i))
-        slideshow(img, clip, 4)
+        slideshow(img, clip, SCENE_SECONDS)
+        img.unlink(missing_ok=True)
         clips.append(clip)
         c = float(env('CCC_IMAGE_USD_EACH') or 0)
         cost += c
-        log('video', pid, cost=c)
+        log('video-scene', pid, cost=c)
+    silent = m / (pid + '_silent.mp4')
     out = m / (pid + '.mp4')
-    join_clips(clips, out)
-    for f in list(m.glob(pid + '_s*')):
+    join_clips(clips, silent if voice else out, seg=SCENE_SECONDS)
+    if voice:
+        add_audio(silent, voice, out)
+    for f in list(m.glob(pid + '_s*')) + list(m.glob(pid + '_voice*')):
         f.unlink(missing_ok=True)
+    log('video', pid)
+    _patch(pid, progress='')
     return out, cost
 
 
@@ -533,7 +654,7 @@ def slideshow(image_path, out, seconds=8):
     frames = int(seconds * 30)
     vf = ("scale=2160:3840:force_original_aspect_ratio=increase,crop=2160:3840,"
           "zoompan=z='min(zoom+0.0007,1.2)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=%d:s=1080x1920:fps=30,format=yuv420p" % frames)
-    subprocess.run([ffmpeg_bin(), '-y', '-loglevel', 'error', '-i', str(image_path), '-vf', vf, '-frames:v', str(frames), '-c:v', 'libx264', '-preset', 'veryfast', '-movflags', '+faststart', str(out)], check=True, timeout=300)
+    _ff(['-i', str(image_path), '-vf', vf, '-frames:v', str(frames), '-c:v', 'libx264', '-preset', 'veryfast', '-threads', '2', '-movflags', '+faststart', str(out)], timeout=300)
 
 
 def animate(pid, mode=''):
@@ -564,8 +685,8 @@ def generate_video(pid):
     try:
         import ai_assist
         s = settings()
-        if spent_today_clips() + int(s['clips']) > int(s['daily_video_cap']):
-            raise ValueError('Daily video limit reached (%s clips). Raise it in Settings if intended.' % s['daily_video_cap'])
+        if spent_today_clips() + 1 > int(s['daily_video_cap']):
+            raise ValueError('Daily video limit reached (%s videos). Raise it in Settings if intended.' % s['daily_video_cap'])
         prompt = _find(posts(), pid)['video_prompt'] or _find(posts(), pid)['idea']
         if video_provider() == 'azure-images':
             out, cost = azure_video(pid)
@@ -602,7 +723,7 @@ def generate_video(pid):
     except Exception as e:
         logging.exception('video generation failed')
         log('video-failed', pid, error=e)
-        _patch(pid, status='draft', error='Video failed: %s. You can edit the idea and try again, or upload your own media.' % str(e)[:200])
+        _patch(pid, status='draft', progress='', error='Video failed: %s. You can edit the idea and try again, or upload your own media.' % str(e)[:400])
 
 
 def concat(files, out):
@@ -708,7 +829,10 @@ def save_settings(body):
     s.update(mode=mode, window=str(body.get('window', s['window'])), timezone=tz,
              max_per_day=max(1, min(10, int(body.get('max_per_day', s['max_per_day'])))),
              clips=max(1, min(5, int(body.get('clips', s['clips'])))),
-             daily_video_cap=max(0, min(20, int(body.get('daily_video_cap', s['daily_video_cap'])))))
+             daily_video_cap=max(0, min(20, int(body.get('daily_video_cap', s['daily_video_cap'])))),
+             video_seconds=max(6, min(900, int(body.get('video_seconds', s.get('video_seconds', 20))))),
+             voiceover=bool(body.get('voiceover', s.get('voiceover', True))),
+             voice=str(body.get('voice', s.get('voice', 'coral'))) if str(body.get('voice', s.get('voice', 'coral'))) in VOICES else 'coral')
     _save('settings.json', s)
     log('settings', error='mode=' + mode)
     return s
@@ -748,8 +872,7 @@ def blob_delete(name):
 
 def caption_text(p):
     tags = ' '.join('#' + t for t in p.get('hashtags', []))
-    extra = '\n\nAI-generated content' if p.get('ai_generated') else ''
-    return (p.get('caption', '') + extra + ('\n\n' + tags if tags else ''))[:2200]
+    return (p.get('caption', '') + ('\n\n' + tags if tags else ''))[:2200]
 
 
 def publish(pid):
@@ -836,7 +959,7 @@ def state():
         p['media_urls'] = ['/social/api/media/' + Path(m).name for m in p['media']]
     spent = sum(r.get('cost_usd', 0) for r in _load('log.json', []))
     return {'settings': s, 'posts': list(reversed(rows)), 'log': list(reversed(_load('log.json', [])[-30:])), 'spent_usd': round(spent, 2),
-            'config': {'keyvault': bool(vault_url()), 'storage': bool(env('CCC_SOCIAL_STORAGE_URL')), 'sora': bool(env('CCC_SORA_DEPLOYMENT')), 'video': video_provider(), 'image': bool(env('CCC_IMAGE_DEPLOYMENT')), 'ffmpeg': bool(ffmpeg_bin()),
+            'config': {'keyvault': bool(vault_url()), 'storage': bool(env('CCC_SOCIAL_STORAGE_URL')), 'sora': bool(env('CCC_SORA_DEPLOYMENT')), 'video': video_provider(), 'image': bool(env('CCC_IMAGE_DEPLOYMENT')), 'ffmpeg': bool(ffmpeg_bin()), 'voice': bool(env('CCC_TTS_DEPLOYMENT')),
                        'ai': _ai_ok(), 'connected': bool(s.get('account'))}}
 
 

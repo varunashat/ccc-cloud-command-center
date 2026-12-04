@@ -33,7 +33,7 @@ button{background:var(--a);color:#fff;border:1px solid var(--a);border-radius:9p
 <div class="card"><h2>2. Studio</h2>
 <label>What should the post be?</label><textarea id="ins" placeholder="Make something trending in AI. Or describe the picture you are uploading."></textarea>
 <div class="row"><div><label>Upload photo or video (JPEG, PNG, MP4, MOV)</label><input id="file" type="file" accept="image/jpeg,image/png,video/mp4,video/quicktime"></div></div>
-<label><input type="checkbox" id="vid"> Make an AI vertical video (Azure image model scenes with zoom and crossfade; billed to Azure)</label>
+<label><input type="checkbox" id="vid"> Make an AI vertical video (Azure image scenes with zoom, voice-over; length from Settings; billed to Azure)</label>
 <label><input type="checkbox" id="pic"> Make an AI picture (Azure image model; billed to Azure)</label>
 <button id="go">Create draft</button><span class="note" id="busy"></span><div class="err" id="gerr"></div>
 <p class="note">Trend notes come from a web search when your Foundry supports it; otherwise the model suggests ideas from its own knowledge and the draft says so.</p></div>
@@ -42,8 +42,10 @@ button{background:var(--a);color:#fff;border:1px solid var(--a);border-radius:9p
 <div><label>Mode</label><select id="mode"><option value="approve">Approve before posting</option><option value="auto">Autopilot (posts without asking)</option></select></div>
 <div><label>Window (24h)</label><input id="win"></div><div><label>Timezone</label><input id="tz"></div>
 <div><label>Max posts per day</label><input id="mpd" type="number" min="1" max="10"></div>
-<div><label>Clips per AI video</label><input id="clips" type="number" min="1" max="5"></div>
-<div><label>Max clips per day</label><input id="cap" type="number" min="0" max="20"></div></div>
+<div><label>AI video length (seconds, max 900 = 15 min)</label><input id="vsec" type="number" min="6" max="900"></div>
+<div><label>Voice-over</label><select id="vo"><option value="1">On (Azure text-to-speech)</option><option value="0">Off (silent video)</option></select></div>
+<div><label>Voice</label><select id="voice"><option>coral</option><option>alloy</option><option>ash</option><option>ballad</option><option>echo</option><option>fable</option><option>nova</option><option>onyx</option><option>sage</option><option>shimmer</option><option>verse</option></select></div>
+<div><label>Max AI videos per day</label><input id="cap" type="number" min="0" max="20"></div></div>
 <button id="save">Save settings</button><span class="note" id="spent"></span><div class="err" id="serr"></div></div>
 <div class="card" style="margin-bottom:16px"><h2>4. Queue</h2><div class="posts" id="posts"></div></div>
 <div class="card"><h2>Activity log</h2><div class="log" id="log"></div></div>
@@ -55,8 +57,8 @@ function chip(t,ok){const c=el('span',t,'chip '+(ok?'ok':'no'));$('#chips').appe
 let timer,CFG={};
 async function load(){const s=await api('state');CFG=s.config;
  $('#acct').textContent=s.settings.account?'@'+s.settings.account:'not connected';
- $('#chips').replaceChildren();chip('Key Vault '+(s.config.keyvault?'set':'not set'),s.config.keyvault);chip('Blob storage '+(s.config.storage?'set':'not set'),s.config.storage);chip('AI captions '+(s.config.ai?'ready':'not configured'),s.config.ai);chip('AI video (Azure) '+(s.config.video?'ready':'not ready'),!!s.config.video);chip('Photo to video (free) '+(s.config.ffmpeg?'ready':'needs ffmpeg'),s.config.ffmpeg);chip('Account '+(s.config.connected?'connected':'not connected'),s.config.connected);
- const st=s.settings;if(!document.activeElement||!['INPUT','SELECT'].includes(document.activeElement.tagName)){$('#mode').value=st.mode;$('#win').value=st.window;$('#tz').value=st.timezone;$('#mpd').value=st.max_per_day;$('#clips').value=st.clips;$('#cap').value=st.daily_video_cap}
+ $('#chips').replaceChildren();chip('Key Vault '+(s.config.keyvault?'set':'not set'),s.config.keyvault);chip('Blob storage '+(s.config.storage?'set':'not set'),s.config.storage);chip('AI captions '+(s.config.ai?'ready':'not configured'),s.config.ai);chip('AI video (Azure) '+(s.config.video?'ready':'not ready'),!!s.config.video);chip('Photo to video (free) '+(s.config.ffmpeg?'ready':'needs ffmpeg'),s.config.ffmpeg);chip('Voice-over (Azure) '+(s.config.voice?'ready':'not set up'),!!s.config.voice);chip('Account '+(s.config.connected?'connected':'not connected'),s.config.connected);
+ const st=s.settings;if(!document.activeElement||!['INPUT','SELECT'].includes(document.activeElement.tagName)){$('#mode').value=st.mode;$('#win').value=st.window;$('#tz').value=st.timezone;$('#mpd').value=st.max_per_day;$('#vsec').value=st.video_seconds||20;$('#vo').value=st.voiceover===false?'0':'1';$('#voice').value=st.voice||'coral';$('#cap').value=st.daily_video_cap}
  $('#spent').textContent='Estimated video spend so far: $'+s.spent_usd;
  const box=$('#posts');box.replaceChildren();if(!s.posts.length)box.append(el('p','No posts yet. Create a draft in the Studio.','note'));
  s.posts.forEach(p=>box.append(card(p)));
@@ -65,7 +67,7 @@ async function load(){const s=await api('state');CFG=s.config;
 function card(p){const c=el('div','','post');
  if(p.media_urls[0]){if(p.kind==='reel'){const v=el('video');v.src=p.media_urls[0];v.controls=true;v.muted=true;c.append(v)}else{const i=el('img');i.src=p.media_urls[0];c.append(i)}}
  else c.append(el('p',p.status==='generating'?'Video is being generated...':'No media yet','note'));
- c.append(el('span',p.status+(p.ai_generated?' · AI-generated':''),'st '+p.status));
+ c.append(el('span',p.status+(p.status==='generating'&&p.progress?' · '+p.progress:''),'st '+p.status));
  const cap=el('textarea');cap.value=p.caption;c.append(cap);
  const tg=el('input');tg.value=p.hashtags.map(t=>'#'+t).join(' ');c.append(tg);
  if(p.idea)c.append(el('div','Idea: '+p.idea,'note'));
@@ -84,7 +86,7 @@ function card(p){const c=el('div','','post');
  c.append(row);return c}
 $('#conn').onclick=async()=>{$('#cerr').textContent='';try{const r=await api('connect',{user_id:$('#uid').value,token:$('#tok').value});$('#tok').value='';$('#uid').value='';$('#cerr').textContent='';await load()}catch(e){$('#cerr').textContent=e.message}};
 $('#disc').onclick=async()=>{if(confirm('Remove the stored Instagram credentials from Key Vault?')){try{await api('disconnect',{});await load()}catch(e){$('#cerr').textContent=e.message}}};
-$('#save').onclick=async()=>{$('#serr').textContent='';try{await api('settings',{mode:$('#mode').value,window:$('#win').value,timezone:$('#tz').value,max_per_day:+$('#mpd').value,clips:+$('#clips').value,daily_video_cap:+$('#cap').value});if($('#mode').value==='auto')alert('Autopilot is ON: new drafts are approved automatically and posted without asking.');await load()}catch(e){$('#serr').textContent=e.message}};
+$('#save').onclick=async()=>{$('#serr').textContent='';try{await api('settings',{mode:$('#mode').value,window:$('#win').value,timezone:$('#tz').value,max_per_day:+$('#mpd').value,video_seconds:+$('#vsec').value,voiceover:$('#vo').value==='1',voice:$('#voice').value,daily_video_cap:+$('#cap').value});if($('#mode').value==='auto')alert('Autopilot is ON: new drafts are approved automatically and posted without asking.');await load()}catch(e){$('#serr').textContent=e.message}};
 $('#go').onclick=async()=>{$('#gerr').textContent='';$('#go').disabled=true;$('#busy').textContent='Working...';try{const f=$('#file').files[0];
  if(f){const data=await new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result);r.onerror=rej;r.readAsDataURL(f)});await api('upload',{data:data,instruction:$('#ins').value});$('#file').value=''}
  else await api('studio',{instruction:$('#ins').value,video:$('#vid').checked,picture:$('#pic').checked});

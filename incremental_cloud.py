@@ -627,6 +627,16 @@ def install(handler_cls):
     handler_cls.do_GET = do_GET
     handler_cls.do_POST = do_POST
     handler_cls._inc_installed = True
+    threading.Thread(target=_resume, daemon=True).start()
+
+
+def _resume():
+    """A run cut off by an app restart (deploy, scale-in) carries on by itself; finished customers come from the cache."""
+    time.sleep(45)
+    st = load_state()
+    if st.get('status') == 'running' and st.get('user') and st.get('month') and not (_JOB.get('thread') and _JOB['thread'].is_alive()):
+        logging.info('resuming incremental run for %s', st['month'])
+        start_run(st['user'], st['month'], len(st.get('base') or []) or 3, st.get('only') or '', False, True)
 
 
 PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
