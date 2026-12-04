@@ -66,3 +66,32 @@ Final rollout is revision 0000032, image sha256:1e0073558f15b81ce9e91aa65d86a504
 - laptop_agent.py: Foundry plans -> priced estimate (Azure Retail Prices API) -> operator approves -> commands -> verification; blocks after 3 identical failures.
 - Page (hub_workspace.js `runLaptop`): connect status, plan + cost, held-command approvals, command evidence, Check connections (real checks).
 - Tests: tests/test_laptop_*.py and tests/e2e/run_laptop_e2e.py. Windows installer and az / PowerShell paths not yet run on a real laptop.
+
+### Chat-to-task pilot (optional, off by default)
+
+Set `CCC_CHAT_TASKS_ENABLED=1` on the hosted CCC web app in a test environment.
+Use the existing Azure Foundry configured deployment and the existing Supervisor
+worker and state mount. No new browser bridge, Azure role grants, or external API
+credentials are required. Sign in to CCC and the intended Azure directory with
+an approved account; test first with a sandbox subscription.
+
+1. Select the directory and subscription(s). In **Cloud Command Center chat**,
+   type “Run an Azure infrastructure inventory” and click **Plan Azure task**.
+   This sends only the typed request, not the inventory, to the configured Foundry
+   deployment. Do not enter credentials or confidential data in the chat.
+2. Review the directory and subscription IDs and click **Run for these
+   subscriptions**. This queues the existing read-only infrastructure workflow.
+   The server checks ownership and Azure access again; the worker rechecks
+   access before collecting. No model-generated commands, writes, or exports run.
+3. Check the status and coverage gaps in chat and open the saved run in
+   Assessment Hub for the full inventory. Chat status uses the real job record,
+   not a model response. The pilot cannot run multi-step requests, changes,
+   other assessments, or tasks on arbitrary websites.
+
+Use `python -m unittest tests.test_hub_chat tests.test_hub_jobs` and
+`node --check hub_workspace.js` for regression checks. For the real signed-in
+local dashboard test with simulated Azure and Foundry calls, install the server
+requirements and Playwright Chromium, then run
+`python tests/e2e/run_chat_task_e2e.py`. Set `CCC_CHAT_TASKS_ENABLED=0` to
+disable chat proposals and approvals; this does not cancel already queued
+assessment runs, which remain manageable in Assessment Hub.

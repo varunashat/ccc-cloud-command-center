@@ -344,6 +344,7 @@
       row.append(
         element("strong", `${job.customer} · ${job.status}`),
         element("p", new Date(job.created).toLocaleString()),
+        element("small", "Run ID: " + job.id),
       );
       control(row, "Open saved run", async () => {
         shownJob = await api({ action: "status", id: job.id });
@@ -1599,7 +1600,10 @@
   const question = document.createElement("textarea");
   question.setAttribute("aria-label", "Message to Cloud Command Center");
   question.maxLength = 3000;
-  question.placeholder = "Ask about the selected customer or saved assessment";
+  const tasksEnabled = window.CCC_SERVER?.chatTasksEnabled === true;
+  question.placeholder = tasksEnabled
+    ? "Ask a question or say: Run an Azure infrastructure inventory"
+    : "Ask about the selected customer or saved assessment";
   question.style.width = "100%";
   const sendControls = document.createElement("div");
   chat.append(
@@ -1626,12 +1630,94 @@
     if (!response.ok) throw new Error(data.error || "Chat unavailable.");
     return data;
   }
+  function taskCard(conversation, task, latest) {
+    const card = document.createElement("section");
+    card.style.cssText = "border:1px solid #43617c;border-radius:10px;padding:10px;overflow-wrap:anywhere";
+    const scopeKey = JSON.stringify(conversation.scope);
+    const isCurrent = () => card.isConnected && thread === conversation.id &&
+      scopeKey === JSON.stringify(context());
+    card.append(element("strong", task.title));
+    const scope = document.createElement("details");
+    scope.append(
+      element("summary", "Review directory and subscriptions"),
+      element("p", "Directory: " + conversation.scope.tenant),
+    );
+    const subs = document.createElement("ul");
+    for (const id of conversation.scope.subscriptions) subs.append(element("li", id));
+    scope.append(subs);
+    scope.open = true;
+    const state = element("p", "Checking task status…");
+    state.setAttribute("role", "status");
+    const result = document.createElement("div");
+    card.append(scope, state, result);
+    let busy = false;
+    let refreshTimer;
+    let remaining = latest ? 25 : 0;
+    const run = chatButton(card, "Run for these subscriptions", () => update(true));
+    const refresh = chatButton(card, "Refresh task status", () => {
+      remaining = 25;
+      return update(false);
+    });
+    run.hidden = true;
+    async function update(approve) {
+      if (busy || !isCurrent()) return;
+      clearTimeout(refreshTimer);
+      busy = true;
+      try {
+        const data = await chatApi({
+          id: conversation.id, task_id: task.id,
+          action: approve ? "approve-task" : "task-status",
+          ...(approve ? { approve: true } : {}),
+        });
+        if (!isCurrent()) return;
+        state.textContent = data.status === "Queued"
+          ? "Queued. The cloud worker checks every five minutes."
+          : data.status;
+        run.hidden = data.status !== "Awaiting approval";
+        result.replaceChildren();
+        if (data.message) {
+          result.append(element("p", data.message));
+          const link = element("a", "Open Assessment Hub to refresh sign-in and resume");
+          link.href = "#hub";
+          result.append(link);
+        }
+        if (data.result) {
+          const summary = data.result;
+          result.append(element("p", summary.status === "unavailable"
+            ? "Inventory evidence was unavailable. This does not mean no resources exist."
+            : summary.rows_returned + (summary.rows_returned === 1 ? " inventory row" : " inventory rows") + " returned at " +
+              new Date(summary.captured_at).toLocaleString() + "."));
+          if (summary.gaps.length) {
+            const gaps = document.createElement("ul");
+            for (const gap of summary.gaps) gaps.append(element("li", gap));
+            result.append(gaps);
+          }
+          const link = element("a", "Find the saved run in Assessment Hub");
+          link.href = "#hub";
+          result.append(link, element("p", "Run ID: " + task.id));
+        }
+        if (["Queued", "In progress"].includes(data.status) && remaining-- > 0)
+          refreshTimer = setTimeout(() => {
+            if (chat.open) update(false);
+          }, 15000);
+      } catch (error) {
+        if (isCurrent()) state.textContent = error.message;
+      } finally {
+        busy = false;
+      }
+    }
+    refresh.title = "Read saved status without calling the Azure model";
+    if (latest) queueMicrotask(() => update(false));
+    else state.textContent = "Use Refresh task status to check this task.";
+    return card;
+  }
   function renderConversation(conversation) {
     if (JSON.stringify(conversation.scope) !== JSON.stringify(context()))
       return;
     thread = conversation.id;
     threadScope = JSON.stringify(context());
     messages.replaceChildren();
+    const latestTask = conversation.messages.findLast((message) => message.task);
     for (const item of conversation.messages) {
       const bubble = document.createElement("div");
       bubble.style.cssText = "padding:12px 0;border-bottom:1px solid #293950";
@@ -1642,6 +1728,8 @@
         ),
         element("p", item.content),
       );
+      if (tasksEnabled && item.task)
+        bubble.append(taskCard(conversation, item.task, item === latestTask));
       messages.append(bubble);
     }
     messages.scrollTop = messages.scrollHeight;
@@ -1664,6 +1752,7 @@
   }
   function chatButton(parent, label, fn) {
     const b = element("button", label);
+    b.type = "button";
     parent.append(b);
     b.onclick = async () => {
       b.disabled = true;
@@ -1676,6 +1765,7 @@
         b.disabled = false;
       }
     };
+    return b;
   }
   chatButton(chatControls, "New Chat", newChat);
   chatButton(chatControls, "Chat History", chatHistory);
@@ -1692,31 +1782,42 @@
       chatStatus.textContent = error.message;
     }
   };
-  chatButton(sendControls, "Send to Azure model", async () => {
-    if (!question.value.trim()) return;
-    if (!thread || threadScope !== JSON.stringify(context())) await newChat();
-    if (!thread || threadScope !== JSON.stringify(context())) return;
-    const generation = chatGeneration,
-      id = thread;
-    chatStatus.textContent = "Consulting Azure Foundry…";
-    const conversation = await chatApi({
-      action: "message",
-      id,
-      message: question.value,
-      page: location.hash,
-      consent: true,
-    });
-    if (
-      generation !== chatGeneration ||
-      id !== thread ||
-      JSON.stringify(conversation.scope) !== JSON.stringify(context())
-    )
-      return;
-    question.value = "";
-    renderConversation(conversation);
-    chatStatus.textContent = "Conversation saved.";
-    await chatHistory();
-  });
+  let sending = false;
+  async function sendChat(action) {
+    if (sending || !question.value.trim()) return;
+    const scope = JSON.stringify(ready());
+    sending = true;
+    const text = question.value;
+    try {
+      if (!thread || threadScope !== JSON.stringify(context())) await newChat();
+      if (!thread || threadScope !== scope || scope !== JSON.stringify(context())) return;
+      const generation = chatGeneration,
+        id = thread;
+      chatStatus.textContent = "Consulting Azure Foundry…";
+      const conversation = await chatApi({
+        action,
+        id,
+        message: text,
+        page: location.hash,
+        consent: true,
+      });
+      if (
+        generation !== chatGeneration ||
+        id !== thread ||
+        JSON.stringify(conversation.scope) !== JSON.stringify(context())
+      )
+        return;
+      if (question.value === text) question.value = "";
+      renderConversation(conversation);
+      chatStatus.textContent = "Conversation saved.";
+      await chatHistory();
+    } finally {
+      sending = false;
+    }
+  }
+  chatButton(sendControls, "Send to Azure model", () => sendChat("message"));
+  if (tasksEnabled)
+    chatButton(sendControls, "Plan Azure task", () => sendChat("plan-task"));
   document.addEventListener("change", (event) => {
     if (
       event.target === tenantSelect ||
