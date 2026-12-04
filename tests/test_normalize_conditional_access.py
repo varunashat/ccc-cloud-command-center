@@ -46,6 +46,45 @@ class NormalizeTest(unittest.TestCase):
         self.assertEqual(findings["ENTRA-CA-03"], "observed")
         self.assertEqual(findings["ENTRA-CA-04"], "observed")
 
+    def test_application_target_shape_distinguishes_all_and_one_app(self):
+        policy = graph_policy()
+        apps = {"includeApplications": ["All"], "excludeApplications": ["Office365"],
+                "includeUserActions": [], "includeAuthenticationContextClassReferences": [],
+                "applicationFilter": {"mode": "exclude", "rule": "Synthetic private app filter"}}
+        policy["conditions"]["applications"] = apps
+
+        def evidence():
+            return normalize({"value": [policy]}, TENANT, CAPTURED, collection_complete=True)
+
+        all_apps = evidence()
+        apps["includeApplications"] = [STRENGTH]
+        one_app = evidence()
+        self.assertNotEqual(all_apps, one_app)
+        for payload, label in ((all_apps, "1 use the All"), (one_app, "0 use the All")):
+            with self.subTest(label=label):
+                self.assertNotIn(STRENGTH, json.dumps(payload))
+                self.assertNotIn("private app filter", json.dumps(payload))
+                findings = {f["id"]: f for f in assess(payload)["findings"]}
+                self.assertEqual(findings["ENTRA-CA-02"]["status"], "not_assessed")
+                self.assertEqual(findings["ENTRA-CA-05"]["status"], "observed")
+                self.assertIn(label, findings["ENTRA-CA-05"]["detail"])
+        apps["includeApplications"] = ["unknownFutureValue"]
+        unknown = evidence()
+        self.assertNotIn("application_scope", unknown["conditional_access"]["items"][0])
+        findings = {f["id"]: f["status"] for f in assess(unknown)["findings"]}
+        self.assertEqual(findings["ENTRA-CA-05"], "not_assessed")
+
+    def test_same_count_exclusions_do_not_imply_overlap(self):
+        policy = graph_policy()
+        def evidence():
+            return normalize({"value": [policy]}, TENANT, CAPTURED, collection_complete=True)
+        before = evidence()
+        policy["conditions"]["users"]["excludeGroups"] = [STRENGTH]
+        self.assertEqual(before, evidence())
+        findings = {f["id"]: f for f in assess(before)["findings"]}
+        self.assertIn("policy overlap", findings["ENTRA-CA-04"]["detail"])
+        self.assertEqual(findings["ENTRA-CA-02"]["status"], "not_assessed")
+
     def test_incomplete_by_default_and_never_follows_pagination(self):
         for metadata, attested in (({}, False), ({"@odata.nextLink": "https://example.invalid/next"}, True),
                                    ({"@odata.count": 2}, True), ({"@odata.count": True}, True)):

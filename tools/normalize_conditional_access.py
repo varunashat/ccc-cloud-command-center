@@ -58,6 +58,37 @@ def _scope(conditions):
     return scope
 
 
+def _application_scope(conditions):
+    apps = conditions.get("applications") if isinstance(conditions, dict) else None
+    if not isinstance(apps, dict):
+        return None
+    suites = {"office365", "microsoftadminportals"}
+    try:
+        included = _items(apps["includeApplications"])
+        excluded = _items(apps["excludeApplications"])
+        actions = _items(apps["includeUserActions"])
+        contexts = _items(apps["includeAuthenticationContextClassReferences"])
+        app_filter = apps["applicationFilter"]
+        if app_filter is not None and (
+                not isinstance(app_filter, dict)
+                or app_filter.get("mode") not in ("include", "exclude")
+                or not isinstance(app_filter.get("rule"), str)
+                or not app_filter["rule"].strip()):
+            return None
+        return {
+            "all_apps": "all" in included,
+            "included_suites": len(included & suites),
+            "excluded_suites": len(excluded & suites),
+            "included_apps": len({_uuid(x) for x in included - suites - {"all"}}),
+            "excluded_apps": len({_uuid(x) for x in excluded - suites}),
+            "user_actions": len(actions),
+            "auth_contexts": len(contexts),
+            "dynamic_filter": app_filter is not None,
+        }
+    except (KeyError, ValueError):
+        return None
+
+
 def _grants(value):
     if value is None:
         return dict(operator=None, mfa=False, authentication_strength=False, other_controls=False)
@@ -120,6 +151,9 @@ def normalize(payload, tenant_id, captured_at, *, collection_complete=False):
         scope = _scope(raw.get("conditions"))
         if scope is not None:
             row["user_scope"] = scope
+        apps = _application_scope(raw.get("conditions"))
+        if apps is not None:
+            row["application_scope"] = apps
         converted.append(row)
     count = payload.get("@odata.count", len(records))
     complete = (collection_complete and "@odata.nextLink" not in payload and

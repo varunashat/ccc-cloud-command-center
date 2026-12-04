@@ -23,6 +23,8 @@ python tools/normalize_conditional_access.py conditional-access.json \
 
 The tenant and time in this example are synthetic. Use `--collection-complete` only for an independently verified complete policy list, with all pages collected and combined under `value`. A remaining next link or inconsistent reported count overrides the flag. The converter replaces source policy IDs with local row numbers and keeps only the tenant, time, states, selector counts and grant flags; it omits policy names and object IDs. Unknown or omitted evidence stays unassessed. Review the normalized result before supplying it to the Modern Workspace assessment. The upload still has a 1 MiB request limit. This route proves configuration evidence only, not enforcement, and is not a live Graph integration.
 
+For a first read-only pilot, independently reconcile the directory, timestamp, pagination and enabled/report-only/disabled counts. Treat this as policy configuration inventory. Application targeting reports the selector shape on known enabled policies, not actual applications covered. Identity-selector counts cannot distinguish same-size exclusion sets. Resolve specific targets and overlap only within the approved customer boundary. Report observed policy application separately for an approved sign-in window; if applied-policy details are omitted, mark the evidence unavailable rather than assuming no policy applied.
+
 ## Sources
 
 - [Conditional Access policy inventory and delegated roles](https://learn.microsoft.com/en-us/graph/api/conditionalaccessroot-list-policies?view=graph-rest-1.0)

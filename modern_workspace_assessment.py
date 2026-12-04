@@ -18,7 +18,10 @@ Use all_users for the Graph All sentinel; exclude special values such as None
 or GuestsOrExternalUsers from direct user counts. Guest/external selectors are
 flags. Count explicit distinct selectors per policy and side; do not resolve
 groups into users. Omit user_scope unless all its fields are known. Omitting
-either optional object is valid and preserves the original v1 evidence format.
+an optional object is valid and preserves the original v1 evidence format.
+Optional application_scope counts app and suite references, user actions and
+authentication contexts; flags indicate an All selector and a dynamic filter.
+It does not resolve selectors or retain app IDs or filter rule text.
 """
 from collections import Counter
 from datetime import datetime
@@ -28,6 +31,9 @@ from uuid import UUID
 CA = "https://learn.microsoft.com/en-us/graph/api/resources/conditionalaccesspolicy?view=graph-rest-1.0"
 CA_GRANTS = "https://learn.microsoft.com/en-us/graph/api/resources/conditionalaccessgrantcontrols?view=graph-rest-1.0"
 CA_USERS = "https://learn.microsoft.com/en-us/graph/api/resources/conditionalaccessusers?view=graph-rest-1.0"
+CA_APPS = "https://learn.microsoft.com/en-us/graph/api/resources/conditionalaccessapplications?view=graph-rest-1.0"
+CA_APP_COUNTS = ("included_suites", "excluded_suites", "included_apps", "excluded_apps", "user_actions", "auth_contexts")
+CA_APP_FLAGS = ("all_apps", "dynamic_filter")
 CA_STATES = {"enabled", "disabled", "enabledforreportingbutnotenforced"}
 CA_SCOPE_COUNTS = ("users", "groups", "roles")
 INTUNE = "https://learn.microsoft.com/en-us/intune/device-management/reports/ref-graph-available-reports"
@@ -60,7 +66,7 @@ def _section(evidence, key):
     for row in rows:
         wanted = {"id"}
         if key == "conditional_access":
-            wanted.update(("state", "grant_controls", "user_scope"))
+            wanted.update(("state", "grant_controls", "user_scope", "application_scope"))
         elif key == "defender_devices":
             wanted.add("onboarding_status")
         if not isinstance(row, dict) or "id" not in row or row.keys() - wanted:
@@ -103,6 +109,36 @@ def _validate_ca_config(row):
                        for key in CA_SCOPE_COUNTS)
             ):
                 raise ValueError("Conditional Access user_scope selectors require booleans and bounded nonnegative counts.")
+
+
+    if "application_scope" in row:
+        apps = row["application_scope"]
+        if (
+            not isinstance(apps, dict)
+            or set(apps) != {*CA_APP_COUNTS, *CA_APP_FLAGS}
+            or any(type(apps[key]) is not bool for key in CA_APP_FLAGS)
+            or any(type(apps[key]) is not int or not 0 <= apps[key] <= 1000000 for key in CA_APP_COUNTS)
+        ):
+            raise ValueError("Conditional Access application_scope requires known flags and bounded counts.")
+
+
+def _ca_app_finding(rows, complete):
+    rows = rows or []
+    enabled = [r for r in rows if isinstance(r.get("state"), str) and r["state"].strip().casefold() == "enabled"]
+    scopes = [r["application_scope"] for r in enabled if "application_scope" in r]
+    states = _count_states(rows, "state", CA_STATES)
+    status = "observed" if complete and not states["unknown"] and scopes and len(scopes) == len(enabled) else "not_assessed"
+    detail = (
+        f"{len(scopes)} of {len(enabled)} known enabled policies have application scope evidence. "
+        f"{sum(s['all_apps'] for s in scopes)} use the All applications selector. "
+        f"{sum(bool(s['included_apps'] or s['included_suites']) for s in scopes)} explicitly include apps or suites; "
+        f"{sum(bool(s['excluded_apps'] or s['excluded_suites']) for s in scopes)} explicitly exclude apps or suites. "
+        f"{sum(s['dynamic_filter'] for s in scopes)} configure a dynamic application filter. "
+        f"{sum(bool(s['user_actions'] or s['auth_contexts']) for s in scopes)} target user actions or authentication contexts. "
+        "These are configuration counts, not unique targets or verified coverage. "
+        "Specific targets, filter rules, policy overlap and observed sign-ins were not assessed."
+    )
+    return status, detail
 
 
 def _ca_config_findings(rows, complete):
@@ -161,8 +197,8 @@ def _ca_config_findings(rows, complete):
         f"{any_exclude} configure an identity exclusion; {guest_exclude} exclude a guest/external selector. "
         f"Direct selectors across these policies: included ({scope_counts('include')}); "
         f"excluded ({scope_counts('exclude')}). "
-        "Counts are policy references, not unique identities. Group membership, apps, "
-        "other conditions, and effective sign-in coverage were not assessed."
+        "Counts are policy references, not unique identities. Specific identities, group membership, "
+        "policy overlap and effective sign-in coverage were not assessed."
     )
     scope_status = (
         "observed" if complete and not counts["unknown"] and enabled and len(scopes) == len(enabled)
@@ -232,6 +268,9 @@ def _assess(evidence, *, synthetic):
     grant_status, grant_detail, scope_status, scope_detail = _ca_config_findings(rows, complete)
     add("ENTRA-CA-03", "Entra ID", "MFA and authentication strength configuration", grant_status, grant_detail, CA_GRANTS)
     add("ENTRA-CA-04", "Entra ID", "Configured identity inclusions and exclusions", scope_status, scope_detail, CA_USERS)
+
+    app_status, app_detail = _ca_app_finding(rows, complete)
+    add("ENTRA-CA-05", "Entra ID", "Configured application targeting", app_status, app_detail, CA_APPS)
 
     for key, control, label in (
         ("intune_compliance_policies", "INTUNE-01", "Intune compliance policies"),
