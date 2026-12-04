@@ -11,6 +11,18 @@ This is an implementation and acceptance checklist, not a grant of access. The a
 5. Exercise pass, partial, unavailable, wrong tenant, revoked consent, missing license, role mismatch and throttled collection cases with synthetic evidence. A timeout or empty response must not be presented as a positive control outcome.
 6. After acceptance, scope Intune, Defender, Purview and collaboration endpoints separately. Do not add application/daemon permissions, tenant-wide content scope, or automatic collection from a personal workstation without explicit customer approval and a separately reviewed design. Offer approved exports where a least-privilege API does not exist.
 
+## Offline export option (no connector)
+
+If an authorized Entra administrator already has a Microsoft Graph v1.0 Conditional Access policy export, run the converter on the approved workstation. It takes a JSON object with a `value` array; it does not sign in, obtain a token, follow next links or contact any service. Confirm the source tenant and capture time from the collection record. Keep the raw export in the approved location, never in the repo or in the CCC upload form.
+
+```sh
+python tools/normalize_conditional_access.py conditional-access.json \
+  --tenant-id 00000000-0000-4000-8000-000000000001 \
+  --captured-at 2026-01-01T12:00:00Z > conditional-access-evidence.json
+```
+
+The tenant and time in this example are synthetic. Use `--collection-complete` only for an independently verified complete policy list, with all pages collected and combined under `value`. A remaining next link or inconsistent reported count overrides the flag. The converter replaces source policy IDs with local row numbers and keeps only the tenant, time, states, selector counts and grant flags; it omits policy names and object IDs. Unknown or omitted evidence stays unassessed. Review the normalized result before supplying it to the Modern Workspace assessment. The upload still has a 1 MiB request limit. This route proves configuration evidence only, not enforcement, and is not a live Graph integration.
+
 ## Sources
 
 - [Conditional Access policy inventory and delegated roles](https://learn.microsoft.com/en-us/graph/api/conditionalaccessroot-list-policies?view=graph-rest-1.0)
