@@ -11,6 +11,7 @@ This matrix tracks evidence collected by the application, not certification or v
 | Modern Workspace | Purview sensitivity labels, classification usage, DLP and audit | Not assessed | Verify workload roles, licensing, evidence retention and supported exports. Do not collect document contents. |
 | Modern Workspace | Microsoft 365 licensing and usage | Not assessed | Compare licensed capabilities, assignment and observed usage; separate missing data from no activity. |
 | Azure infrastructure | Azure Backup: Recovery Services vaults, Backup vaults, protected items and backup instances | Implemented in the Azure Infrastructure assessment using Azure Resource Graph | Counts are scoped to visible records. Validate workload mapping, job health, restore evidence, RPO/RTO and Azure Site Recovery separately. |
+| Azure access | Subscription RBAC assignments and role names | Implemented in Assessment Hub → Subscription Access using Azure Resource Manager | Direct and visible inherited assignments; directory object IDs (not names), no nested group expansion, resource-level/PIM/deny/effective-access assessment. |
 | Azure WAF | Front Door and Application Gateway policy inventory, observed state/mode and association evidence | Implemented in independent, read-only Azure Resource Graph workflow | Confirm effective per-route, per-domain, per-listener or per-path policy. Association evidence alone is not proof of request inspection. |
 | Azure WAF | Azure Firewall inventory, distinct from WAF | Implemented as separate inventory evidence in WAF report | Validate topology and route evidence before making a traffic-path claim. |
 | Azure WAF | Azure Monitor diagnostic settings and configured destinations | Implemented for supported resources, with a per-run read limit | Configuration is distinct from ingestion. Verify actual logs, retention and destination health separately if scoped workspace access exists. |
@@ -26,3 +27,5 @@ Next step: confirm diagnostic configuration against one authorized test subscrip
 The [Modern Workspace security control catalog](MODERN_WORKSPACE_SECURITY_CATALOG.md) is the detailed implementation and evidence baseline for the Microsoft 365 side of future batches.
 
 [Azure Backup Resource Graph inventory and permissions](https://learn.microsoft.com/en-us/azure/backup/query-backups-using-azure-resource-graph).
+
+[Azure RBAC assignment listing and required permissions](https://learn.microsoft.com/en-us/rest/api/authorization/role-assignments/list-for-subscription).

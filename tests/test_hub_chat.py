@@ -32,3 +32,21 @@ class HubChatTest(unittest.TestCase):
                 hub_chat.dispatch('owner@example.invalid', dict(scope, action='message', id=first['id'], message='No consent'), call)
             saved = hub_chat.dispatch('owner@example.invalid', dict(scope, action='open', id=first['id']), call)
             self.assertEqual(len(saved['messages']), 2)
+
+    def test_subscription_access_principals_are_not_sent_to_the_model(self):
+        scope = {'tenant': str(uuid4()), 'subscriptions': [str(uuid4())]}
+        with tempfile.TemporaryDirectory() as folder, patch.object(hub_jobs, 'ROOT', Path(folder)):
+            owner = 'owner@example.invalid'
+            def call(*args, **kwargs):
+                return {'tenantId': scope['tenant'], 'subscriptionId': scope['subscriptions'][0], 'state': 'Enabled'}
+            chat = hub_chat.dispatch(owner, dict(scope, action='new', id=str(uuid4())), call)
+            saved = {'jobs': [{'id': 'run', 'created': 'test', 'status': 'Completed', 'pending': None,
+                               'workflows': ['subscription-access', 'infrastructure'],
+                               'sections': {'subscription-access': {'rows': [{'principal_object_id': 'private-id'}]},
+                                            'infrastructure': {'rows': [{'id': 'visible-resource'}]}}}]}
+            with patch.object(hub_jobs, 'dispatch', return_value=saved), \
+                    patch.object(hub_chat.ai_assist, 'chat', return_value=('Answer', 'test')) as model:
+                hub_chat.dispatch(owner, dict(scope, action='message', id=chat['id'],
+                                              message='Summarize', consent=True), call)
+            self.assertNotIn('private-id', str(model.call_args))
+            self.assertIn('visible-resource', str(model.call_args))

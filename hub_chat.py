@@ -50,7 +50,10 @@ def dispatch(owner, body, call):
         evidence = []
         for record in records[:3]:
             sections = []
-            for section in record['sections'].values():
+            for key, section in record['sections'].items():
+                # Privileged-principal evidence stays in the authorized report, not model context.
+                if key == 'subscription-access':
+                    continue
                 sections.append({**section, 'row_count': len(section['rows']), 'rows': section['rows'][:40]})
             evidence.append({'run': record['id'], 'created': record['created'], 'status': record['status'],
                              'pending': record['pending'], 'workflows': record['workflows'], 'sections': sections})

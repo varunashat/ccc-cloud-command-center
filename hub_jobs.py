@@ -13,9 +13,10 @@ from pathlib import Path
 from discovery import azure_discovery as azure
 from supervisor import save, read
 import waf_assessment
+import subscription_access
 
 ROOT = Path(os.environ.get('CCC_STATE', '/state')) / 'assessment-hub-v1'
-WORKFLOWS = ('infrastructure', 'security', 'cost', 'modernization', 'waf')
+WORKFLOWS = ('infrastructure', 'security', 'cost', 'modernization', 'waf', 'subscription-access')
 _LOCK = threading.Lock()
 
 
@@ -158,7 +159,9 @@ def backup_summary(vault_inventory, items, subscriptions):
 def collect(workflow, selected, call):
     tenant, subs = selected['tenant'], selected['subscriptions']
     findings, gaps, rows, sources = [], [], [], []
-    if workflow == 'cost':
+    if workflow == 'subscription-access':
+        rows, sources, gaps, status = subscription_access.collect(selected, call)
+    elif workflow == 'cost':
         advisor_query = "AdvisorResources | where type =~ 'microsoft.advisor/recommendations' | project id,subscriptionId,properties"
         try:
             recommendations = azure.rg_query(call, subs, advisor_query, tenant)
@@ -218,7 +221,8 @@ def collect(workflow, selected, call):
                 gaps.append(str(error))
         else:
             gaps.append('Application runtime, installed software, inbound dependencies, data persistence and licensing need discovery before container or PaaS readiness can be determined.')
-    status = 'partial' if any(s['status'] == 'unavailable' for s in sources) else ('available' if rows else 'empty')
+    if workflow != 'subscription-access':
+        status = 'partial' if any(s['status'] == 'unavailable' for s in sources) else ('available' if rows else 'empty')
     if workflow == 'waf':
         status = 'unavailable' if sources[0]['status'] == 'unavailable' else 'partial'
     return {'workflow': workflow, 'captured_at': now(), 'scope': selected, 'status': status,

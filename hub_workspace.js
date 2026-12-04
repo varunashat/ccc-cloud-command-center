@@ -12,6 +12,10 @@
       "Security Assessment",
       "Defender assessments and configured network controls.",
     ],
+    "#hub-subscription-access": [
+      "Subscription Access Assessment",
+      "Review visible Azure role assignments at and above each selected subscription.",
+    ],
     "#hub-waf": [
       "Azure WAF Assessment",
       "Review Azure WAF policy and ingress configuration, with Azure Firewall reported separately.",
@@ -37,6 +41,7 @@
     infrastructure: "Infrastructure",
     security: "Security",
     waf: "Azure WAF",
+    "subscription-access": "Subscription Access",
     cost: "Cost optimization",
     modernization: "Modernization",
   };
@@ -281,7 +286,7 @@
         `${section.status} · Captured ${new Date(section.captured_at).toLocaleString()}`,
       ),
     );
-    if (section.workflow !== "waf" && section.estimated_savings == null)
+    if (section.workflow === "cost" && section.estimated_savings == null)
       parent.append(
         element(
           "p",
