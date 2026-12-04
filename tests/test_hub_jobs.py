@@ -72,6 +72,47 @@ class HubJobsTest(unittest.TestCase):
         self.assertEqual(job['sections']['infrastructure']['status'], 'empty')
         self.assertEqual(job['status'], 'Completed with gaps')
 
+    def test_backup_inventory_is_reported_in_the_infrastructure_checkpoint(self):
+        hub.dispatch('one@example.invalid', self.body, self.call)
+        def backup_fixture(method, url, body=None, tenant=None):
+            if method == 'GET':
+                return self.call(method, url, body, tenant)
+            self.assertEqual(tenant, self.tenant)
+            self.assertEqual(body['subscriptions'], [self.sub])
+            prefix = f'/subscriptions/{self.sub}/resourceGroups/synthetic/providers/'
+            if body['query'] == hub.BACKUP_QUERY:
+                records = [{'id': prefix + kind + '/sample',
+                            'type': kind, 'subscriptionId': self.sub} for kind in hub.BACKUP_ITEM_TYPES]
+                return {'data': records + records}
+            if body['query'] == hub.QUERIES['infrastructure']:
+                return {'data': [{'id': prefix + kind + '/sample',
+                                  'type': kind, 'subscriptionId': self.sub} for kind in hub.BACKUP_VAULT_TYPES]}
+            return self.call(method, url, body, tenant)
+        hub.process(lambda owner: backup_fixture)
+        saved = hub.dispatch('one@example.invalid', dict(self.body, action='status'), self.call)
+        section = saved['sections']['infrastructure']
+        self.assertEqual(section['findings'][0]['evidence'], [{
+            'subscription': self.sub, 'recovery_services_vaults': 1, 'backup_vaults': 1,
+            'recovery_services_protected_items': 1, 'backup_instances': 1,
+        }])
+        self.assertIn('not proof', ' '.join(section['gaps']))
+
+    def test_unavailable_backup_evidence_is_not_reported_as_zero(self):
+        def unavailable(method, url, body=None, tenant=None):
+            if body and body.get('query') == hub.BACKUP_QUERY:
+                raise ValueError('HTTP 403')
+            return self.call(method, url, body, tenant)
+        section = hub.collect('infrastructure', {'tenant': self.tenant, 'subscriptions': [self.sub]}, unavailable)
+        self.assertEqual(section['status'], 'partial')
+        self.assertEqual(section['findings'], [])
+        self.assertEqual(section['sources'][-1]['status'], 'unavailable')
+
+    def test_out_of_scope_backup_item_is_rejected(self):
+        with self.assertRaises(ValueError):
+            hub.backup_summary([], [{'id': '/subscriptions/wrong/backup',
+                                     'type': next(iter(hub.BACKUP_ITEM_TYPES)),
+                                     'subscriptionId': self.sub}], [self.sub])
+
     def test_csv_formula_is_escaped(self):
         section = {'scope': {'tenant': self.tenant, 'subscriptions': [self.sub]},
                    'captured_at': 'test', 'rows': [{'name': '=HYPERLINK("malicious")'}]}

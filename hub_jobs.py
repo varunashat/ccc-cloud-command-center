@@ -114,6 +114,47 @@ QUERIES = {
 }
 
 
+# Top-level vaults are already in the infrastructure inventory. The child
+# records below live in a separate Azure Resource Graph table.
+BACKUP_VAULT_TYPES = {
+    'microsoft.recoveryservices/vaults': 'recovery_services_vaults',
+    'microsoft.dataprotection/backupvaults': 'backup_vaults',
+}
+BACKUP_ITEM_TYPES = {
+    'microsoft.recoveryservices/vaults/backupfabrics/protectioncontainers/protecteditems':
+        'recovery_services_protected_items',
+    'microsoft.dataprotection/backupvaults/backupinstances': 'backup_instances',
+}
+BACKUP_QUERY = (
+    "RecoveryServicesResources | where type in~ ("
+    + ", ".join("'" + kind + "'" for kind in BACKUP_ITEM_TYPES)
+    + ") | project id,type,subscriptionId"
+)
+
+
+def backup_summary(vault_inventory, items, subscriptions):
+    """Count distinct visible vault and backup records, not protected workloads."""
+    kinds = {**BACKUP_VAULT_TYPES, **BACKUP_ITEM_TYPES}
+    totals = {sub: dict.fromkeys(kinds.values(), 0) for sub in subscriptions}
+    seen = set()
+    for records, allowed, strict in (
+        (vault_inventory, BACKUP_VAULT_TYPES, False),
+        (items, BACKUP_ITEM_TYPES, True),
+    ):
+        for row in records:
+            kind = str(row.get('type', '')).lower()
+            if kind not in allowed and not strict:
+                continue
+            record_id = str(row.get('id') or '').lower()
+            sub = str(row.get('subscriptionId') or '').lower()
+            if kind not in allowed or sub not in totals or not record_id.startswith(f'/subscriptions/{sub}/'):
+                raise ValueError('Backup evidence does not match the selected subscription scope.')
+            if record_id not in seen:
+                seen.add(record_id)
+                totals[sub][allowed[kind]] += 1
+    return [{'subscription': sub, **totals[sub]} for sub in subscriptions]
+
+
 def collect(workflow, selected, call):
     tenant, subs = selected['tenant'], selected['subscriptions']
     findings, gaps, rows, sources = [], [], [], []
@@ -154,7 +195,19 @@ def collect(workflow, selected, call):
         rows = azure.rg_query(call, subs, QUERIES[workflow], tenant)
         sources.append({'source': 'Azure Resource Graph', 'status': 'empty' if not rows else 'available'})
         if workflow == 'infrastructure':
-            gaps.extend(['Backup and recovery coverage requires vault and protected-item evidence.',
+            try:
+                backup_items = azure.rg_query(call, subs, BACKUP_QUERY, tenant)
+                summary = backup_summary(rows, backup_items, subs)
+            except ValueError:
+                sources.append({'source': 'Azure Backup Resource Graph', 'status': 'unavailable'})
+                gaps.append('Azure Backup protected-item evidence is unavailable for this scope; '
+                            'check permissions and retry with a smaller scope.')
+            else:
+                findings.append({'title': 'Azure Backup vaults and protected-item inventory', 'evidence': summary})
+                sources.append({'source': 'Azure Backup Resource Graph',
+                                'status': 'available' if backup_items else 'empty'})
+            gaps.extend(['Azure Backup counts are visible configuration records, not proof of workload coverage, '
+                         'backup health, successful restores or RPO/RTO. Azure Site Recovery was not assessed.',
                          'Availability and dependency checks require workload objectives and application dependencies.'])
         elif workflow == 'security':
             gaps.append('Configured rules describe possible traffic paths. Observed traffic requires flow or firewall logs.')
