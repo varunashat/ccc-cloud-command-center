@@ -293,6 +293,7 @@ def test_ai_video_gets_a_voice_over_and_runs_as_long_as_it(home, monkeypatch):
     assert S.media_seconds(out) >= 25                      # and lasts as long as the voice-over (25 s > 20 s setting)
     assert sum(1 for u in calls if u.endswith('/images/generations')) == 5   # ceil(26 / 6)
     assert S.caption_text({'caption': 'Hi', 'hashtags': ['x'], 'ai_generated': True}) == 'Hi\n\n#x'
+    assert S.caption_text({'caption': 'One flag, endless pride! 🇦🇪✨\nHappy day 🤖', 'hashtags': []}) == 'One flag, endless pride! 🇦🇪\nHappy day'
 
 
 def test_free_zoom_video_from_photo(home, monkeypatch):
