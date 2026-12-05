@@ -680,12 +680,17 @@ def fal_clip(prompt, dest, audio=False):
     secs = int(env('CCC_FAL_CLIP_SECONDS') or 6)
     body = {'model': env('CCC_FAL_DEPLOYMENT'), 'prompt': prompt[:900], 'duration': secs, 'resolution': env('CCC_FAL_RESOLUTION') or '1080p',
             'aspect_ratio': '9:16', 'generate_audio': bool(audio)}
-    job = _http('POST', '%s/text-to-video/%s' % (base, variant), body, fal_headers(), timeout=120)
+    def step(what, *a, **k):
+        try:
+            return _http(*a, **k)
+        except RuntimeError as e:
+            raise RuntimeError('video %s: %s' % (what, e))
+    job = step('submit', 'POST', '%s/text-to-video/%s' % (base, variant), body, fal_headers(), timeout=120)
     rid = job.get('request_id') or job.get('id')
     if not rid:
         raise RuntimeError('The video model returned no request id.')
     for _ in range(120):
-        st = _http('GET', '%s/requests/%s/status' % (base, urllib.parse.quote(rid)), headers=fal_headers(), timeout=60)
+        st = step('status', 'GET', '%s/requests/%s/status' % (base, urllib.parse.quote(rid)), headers=fal_headers(), timeout=60)
         status = str(st.get('status', '')).upper()
         if status == 'COMPLETED':
             break
@@ -694,14 +699,15 @@ def fal_clip(prompt, dest, audio=False):
         time.sleep(5)
     else:
         raise RuntimeError('The video model took too long.')
-    res = _http('GET', '%s/requests/%s' % (base, urllib.parse.quote(rid)), headers=fal_headers(), timeout=60)
+    res = step('result', 'GET', '%s/requests/%s' % (base, urllib.parse.quote(rid)), headers=fal_headers(), timeout=60)
     url = ((res.get('video') or {}).get('url')) or ((res.get('data') or {}).get('video') or {}).get('url') or res.get('video_url')
     if not url:
         raise RuntimeError('The video model returned no video.')
     u = urllib.parse.urlparse(url)
     if u.scheme != 'https':
         raise RuntimeError('Unexpected video link.')
-    dest.write_bytes(_http('GET', url, timeout=300, raw=True))
+    same = u.hostname == urllib.parse.urlparse(ep).hostname      # the file is served by the Foundry resource itself, so it needs the same key
+    dest.write_bytes(step('download', 'GET', url, headers=fal_headers() if same else None, timeout=300, raw=True))
     return secs
 
 
