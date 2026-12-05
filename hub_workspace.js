@@ -1011,19 +1011,23 @@
       });
     }
     const STORES = { amazon: "https://www.amazon.ae/", noon: "https://www.noon.com/uae-en/", carrefour: "https://www.carrefouruae.com/", lulu: "https://www.luluhypermarket.com/", talabat: "https://www.talabat.com/uae", ebay: "https://www.ebay.com/", aliexpress: "https://www.aliexpress.com/", sharaf: "https://uae.sharafdg.com/", namshi: "https://www.namshi.com/uae-en/" };
+    function withTimeout(promise, ms, what) { return Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(new Error(what + " took more than " + ms / 1000 + " seconds")), ms))]); }
     async function runParallel(task, sites) {
       logLine("Working on " + sites.join(" and ") + " at the same time, each in its own tab.");
       const lanes = sites.map((site, i) => ({ site, lane: "s" + i, job: crypto.randomUUID() }));
       stopButton.hidden = false;
       async function runOne(l) {
         const sub = task + "\n\nIMPORTANT: work ONLY on " + l.site + " (other sites are handled by someone else in parallel). Finish with a short list of the best options found: name, size/weight, price, offer, rating, link.";
-        await deployAgentApi({ action: "start", id: l.job, task: sub, consent: true, context: "", images: [] });
+        logLine(`${l.site}: starting its job...`);
+        await withTimeout(deployAgentApi({ action: "start", id: l.job, task: sub, consent: true, context: "", images: [] }), 60000, "start");
+        logLine(`${l.site}: opening its tab...`);
         await ext("open", { lane: l.lane, url: STORES[l.site] });
         await new Promise((r) => setTimeout(r, 5000));
+        logLine(`${l.site}: reading the page...`);
         let results = [];
         for (let step = 1; step <= 120 && !stopRequested; step++) {
-          const observation = await ext("observe", { lane: l.lane });
-          const out = await deployAgentApi({ action: "step", id: l.job, observation, results, approve: false });
+          const observation = await ext("observe", { lane: l.lane }, 60000);
+          const out = await withTimeout(deployAgentApi({ action: "step", id: l.job, observation, results, approve: false }), 120000, "model step");
           results = [];
           const thought = out.log.length ? out.log[out.log.length - 1].thought : "";
           logLine(`[${l.site} ${step}] ${thought}`);
