@@ -1045,6 +1045,27 @@
       if (!stopRequested) {
         const res = await deployAgentApi({ action: "combine", id: lanes[0].job, jobs: lanes.map((l) => l.job) });
         logLine("Comparison:\n" + res.summary);
+        const win = res.winner && lanes.find((l) => l.site === res.winner.site);
+        if (win) {
+          logLine("Adding the best deal to your " + win.site + " cart (not paying): " + res.winner.item);
+          const cartJob = crypto.randomUUID();
+          const cartTask = "On " + win.site + ", find this exact item: " + res.winner.item + ". Open it and press Add to cart. Then open the cart and confirm it is there. Do NOT check out, pay or place an order. Finish by saying what is in the cart and the price.";
+          await deployAgentApi({ action: "start", id: cartJob, task: cartTask, consent: true, context: "", images: [] });
+          let results = [];
+          for (let step = 1; step <= 40 && !stopRequested; step++) {
+            const observation = await ext("observe", { lane: win.lane });
+            const out = await deployAgentApi({ action: "step", id: cartJob, observation, results, approve: false });
+            results = [];
+            logLine(`[cart ${step}] ${out.log.length ? out.log[out.log.length - 1].thought : ""}`);
+            if (out.done) { logLine("Cart: " + (out.summary || "done")); break; }
+            if (out.blocked || out.status === "blocked" || out.status === "failed" || out.status === "stopped" || out.wait_user) { logLine("Cart step needs you: " + (out.wait_user || out.blocked || out.blocker || out.status)); break; }
+            for (const action of out.actions) { const r = await ext("act", { action, lane: win.lane }); results.push(`${action.do} ${action.id || ""} -> ${r.result}`); await new Promise((resolve) => setTimeout(resolve, 900)); }
+            if (!out.actions.length) await new Promise((resolve) => setTimeout(resolve, 1500));
+          }
+          for (const l of lanes) if (l !== win) ext("close", { lane: l.lane }).catch(() => {});
+          flushQueue(); refreshHistory().catch(() => {}); stopButton.hidden = true;
+          return;
+        }
       }
       for (const l of lanes) ext("close", { lane: l.lane }).catch(() => {});
       flushQueue();

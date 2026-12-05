@@ -254,9 +254,11 @@ def dispatch(owner, body, chat):
             if other.exists():
                 j = read(other)
                 parts.append('--- ' + j['task'][:200] + '\nRESULT: ' + str(j.get('summary') or j.get('blocker') or j.get('wait_user') or 'no result')[:2500])
-        answer, _ = chat([{'role': 'system', 'content': 'You compare shopping or research results gathered in parallel from different websites. Use only the facts given; say clearly if a site gave nothing. Be concise, give a ranked recommendation with prices and links if present.'},
+        answer, _ = chat([{'role': 'system', 'content': 'You compare shopping or research results gathered in parallel from different websites. Use only the facts given; say clearly if a site gave nothing. Be concise, give a ranked recommendation with prices and links if present. Finish with one last line exactly like: WINNER: <site name in lower case>|<exact product name and pack size to add to the cart>. If no site gave a usable price, write WINNER: none.'},
                           {'role': 'user', 'content': 'ORIGINAL REQUEST: ' + snapshot['task'] + '\n\n' + '\n'.join(parts)}], 1200)
-        return {'summary': answer}
+        winner = re.search(r'WINNER:\s*([a-z0-9 ]+?)\s*\|\s*(.+)', answer or '', re.I)
+        text = re.sub(r'\n?WINNER:.*$', '', answer or '', flags=re.S).strip()
+        return {'summary': text, 'winner': {'site': winner.group(1).strip().lower(), 'item': winner.group(2).strip()[:200]} if winner else None}
     if action == 'alternatives':
         return {'alternatives': alternatives(snapshot, chat)}
     with LOCK:
