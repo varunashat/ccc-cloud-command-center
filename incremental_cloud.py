@@ -205,6 +205,32 @@ def analyse(data, base, month):
             'usage_only': data.get('usage_only', True), 'notes': data.get('notes', []), 'no_resources': data.get('no_resources', False)}
 
 
+def customer_detail(c, an, fn):
+    """Compact JSON behind the on-page customer dashboard (same numbers as the workbook)."""
+    base, month = an['base'], an['month']
+
+    def rows(piv, name, n, by='incr'):
+        out = []
+        for k, v in piv.items():
+            b = sum(v[m] for m in base) / len(base)
+            out.append({'name': name(k), 'months': {m: round(v[m], 2) for m in v}, 'baseline': round(b, 2),
+                        'report': round(v[month], 2), 'incr': round(v[month] - b, 2)})
+        key = (lambda r: -abs(r['incr'])) if by == 'incr' else (lambda r: -r['report'])
+        out.sort(key=key)
+        return out[:n]
+    T = an['total']
+    return {'name': c['name'], 'code': c['code'], 'file': fn, 'base': base, 'month': month, 'months': an['months'],
+            'total': {'months': {m: round(v, 2) for m, v in T['months'].items()}, 'baseline': round(T['baseline'], 2),
+                      'report': round(T['report'], 2), 'incr': round(T['incr'], 2), 'pct': T['pct']},
+            'one_off': {m: round(v, 2) for m, v in an['one_off'].items()},
+            'subs': rows(an['subs'], lambda k: str(k), 30, 'report'),
+            'svcs': rows(an['svcs'], lambda k: str(k), 40, 'report'),
+            'rgs': rows(an['rgs'], lambda k: f'{k[0]} / {k[1]}', 30),
+            'res': [] if an.get('no_resources') else rows(an['res'], lambda k: f'{k[2]} ({k[3]})', 40),
+            'oneoff': rows(an['oneoff'], lambda k: f'{k[0]} · {k[1]}', 30, 'report'),
+            'notes': an['notes'], 'usage_only': an['usage_only'], 'no_resources': an.get('no_resources', False)}
+
+
 # ----------------------------------------------------------------------------- Excel
 HDR_FILL, TOT_FILL = '1F3864', 'D9E1F2'
 
@@ -517,6 +543,8 @@ def run_all(C, az, account, months, base, month, out, only, refresh, exclude_one
                     continue
                 fn = f"{safe(c['name'])}_{month}_vs_baseline_incremental.xlsx"
                 customer_workbook(c, an, str(out / fn), pulled, acct_name)
+                (out / 'detail').mkdir(exist_ok=True)
+                (out / 'detail' / (safe(c['code']) + '.json')).write_text(json.dumps(customer_detail(c, an, fn)), encoding='utf-8')
                 T = an['total']
                 rows[c['code']] = {'name': c['name'], 'code': c['code'], 'status': 'ok', 'file': fn, 'months': T['months'],
                                    'baseline': T['baseline'], 'report': T['report'], 'incr': T['incr'], 'pct': T['pct'],
@@ -590,7 +618,7 @@ def install(handler_cls):
     if getattr(handler_cls, '_inc_installed', False):
         return
     real_get, real_post = handler_cls.do_GET, handler_cls.do_POST
-    GETS = ('/incremental-growth', '/ai/incremental/status', '/ai/incremental/summary', '/ai/incremental/file', '/ai/incremental/zip')
+    GETS = ('/incremental-growth', '/ai/incremental/status', '/ai/incremental/summary', '/ai/incremental/file', '/ai/incremental/zip', '/ai/incremental/detail')
 
     def send_file(self, name, b, ctype):
         self.send_response(200)
@@ -622,6 +650,12 @@ def install(handler_cls):
         if path == '/ai/incremental/summary':
             return self.send(200, s)
         d = _root() / month
+        if path == '/ai/incremental/detail':
+            code = (q.get('code') or [''])[0]
+            f = d / 'detail' / (safe(code) + '.json')
+            if not any(c.get('code') == code for c in s['customers']) or not f.is_file():
+                return self.send(404, {'error': 'No detail for this customer yet. Run it again (tick re-read) to build the dashboard.'})
+            return self.send(200, json.loads(f.read_text(encoding='utf-8')))
         if path == '/ai/incremental/file':
             name = (q.get('name') or [''])[0]
             allowed = {s['summary_file']} | {c.get('file') for c in s['customers'] if c.get('file')}
@@ -700,6 +734,10 @@ td.w{white-space:normal;text-align:left;max-width:320px;color:var(--m);font-size
 #log{background:#030712;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:12px Consolas,monospace;max-height:220px;overflow:auto;white-space:pre-wrap;color:#a5b4c8}
 .bar{height:8px;background:#1e293b;border-radius:6px;overflow:hidden}.bar>div{height:100%;background:linear-gradient(90deg,#0f766e,#22d3ee)}
 .muted{color:var(--m)}.pill{padding:3px 10px;border-radius:12px;font-size:12px;background:#1e293b}
+.dash{position:fixed;inset:0;background:rgba(3,7,18,.82);z-index:50;overflow:auto;padding:22px}.dash>div{max-width:1380px;margin:0 auto;background:var(--bg);border:1px solid var(--line);border-radius:16px;padding:18px 20px 30px}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(430px,1fr));gap:14px}.card.c0{margin-top:0}.cn{cursor:pointer;color:var(--a);text-decoration:underline dotted}
+.lg{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:12px;color:var(--m);margin-top:6px}.lg i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px}
+svg text{fill:#94a3b8;font:11px 'Segoe UI',sans-serif}svg .tt{fill:#e2e8f0}
 </style></head><body><div class="wrap">
 <section class="hero"><h1>Incremental growth · every Seven Seas customer</h1>
 <p>Seven Seas technology (8372436B) billing profiles. For each customer: report month vs the average of the months before it, by subscription, resource group, service and resource, the same workbook as the Etihad Airways one. Actual cost, USD, usage only: one-off purchases are listed separately. Read-only, runs on Azure.</p>
@@ -714,7 +752,7 @@ td.w{white-space:normal;text-align:left;max-width:320px;color:var(--m);font-size
 <div id="res" style="display:none"><div class="kpis" id="kpis"></div>
 <div class="card"><div class="ctl"><h3 style="margin:0" id="rtitle"></h3><span style="flex:1"></span><button class="sec" id="sumdl">⬇ All-customer summary</button><button class="sec" id="zipdl">⬇ Every customer (zip)</button></div>
 <div class="tw"><table id="tbl"><thead></thead><tbody></tbody></table></div><p class="muted" id="foot"></p></div></div>
-</div><script>
+</div><div class="dash" id="dash" style="display:none"><div id="dbody"></div></div><script>
 var $=function(s){return document.querySelector(s)},CUR=null;
 function esc(t){return String(t==null?'':t).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
 function f0(v){return v==null?'–':(v<0?'-':'')+'$'+Math.abs(v).toLocaleString('en-US',{maximumFractionDigits:0})}
@@ -731,8 +769,9 @@ async function load(m){var r=await J('/ai/incremental/summary?month='+encodeURIC
  var rows=s.customers.slice().sort(function(a,b){return (b.incr==null?-1e18:b.incr)-(a.incr==null?-1e18:a.incr)});
  $('#tbl tBody').innerHTML=rows.map(function(c){if(c.status!='ok')return '<tr><td>'+esc(c.name)+'</td><td>'+esc(c.code)+'</td><td colspan="5" class="w">'+esc(c.status_text||c.status)+'</td><td></td></tr>';
   var d=(c.top_subs||[]).slice(0,2).map(function(x){return esc(x.name)+' '+(x.incr>=0?'+':'')+f0(x.incr)}).concat((c.top_svcs||[]).slice(0,1).map(function(x){return 'service '+esc(x.name)+' '+(x.incr>=0?'+':'')+f0(x.incr)})).join(' · ');
-  return '<tr><td>'+esc(c.name)+'</td><td>'+esc(c.code)+'</td><td>'+f0(c.baseline)+'</td><td>'+f0(c.report)+'</td><td class="'+(c.incr>0?'up':(c.incr<0?'dn':''))+'">'+(c.incr>=0?'+':'')+f0(c.incr)+'</td><td class="'+(c.incr>0?'up':(c.incr<0?'dn':''))+'">'+pc(c.pct)+'</td><td class="w">'+d+(c.usage_only?'':' · <i>one-off included</i>')+'</td><td><a href="/ai/incremental/file?month='+encodeURIComponent(s.month)+'&name='+encodeURIComponent(c.file)+'">⬇ Excel</a></td></tr>'}).join('');
+  return '<tr><td><span class="cn" data-code="'+esc(c.code)+'" title="Open the dashboard">'+esc(c.name)+'</span></td><td>'+esc(c.code)+'</td><td>'+f0(c.baseline)+'</td><td>'+f0(c.report)+'</td><td class="'+(c.incr>0?'up':(c.incr<0?'dn':''))+'">'+(c.incr>=0?'+':'')+f0(c.incr)+'</td><td class="'+(c.incr>0?'up':(c.incr<0?'dn':''))+'">'+pc(c.pct)+'</td><td class="w">'+d+(c.usage_only?'':' · <i>one-off included</i>')+'</td><td><a href="/ai/incremental/file?month='+encodeURIComponent(s.month)+'&name='+encodeURIComponent(c.file)+'">⬇ Excel</a></td></tr>'}).join('');
  $('#foot').textContent='Each customer workbook: Calculation, By Subscription, By Resource Group, By Service, By Resource, One-off charges. Formulas as in the Etihad workbook (baseline = AVERAGE, incremental = month − baseline).';
+ Array.prototype.forEach.call(document.querySelectorAll('.cn'),function(e){e.onclick=function(){openDash(s.month,e.getAttribute('data-code'))}});
  $('#sumdl').onclick=function(){dl('/ai/incremental/file?month='+encodeURIComponent(s.month)+'&name='+encodeURIComponent(s.summary_file))};
  $('#zipdl').onclick=function(){dl('/ai/incremental/zip?month='+encodeURIComponent(s.month))}}
 async function state(){var r=await J('/ai/incremental/status'),s=r.j||{};var p=$('#pill');
@@ -746,5 +785,57 @@ async function state(){var r=await J('/ai/incremental/status'),s=r.j||{};var p=$
 $('#month').onchange=function(){CUR=null;load($('#month').value)};
 $('#run').onclick=async function(){$('#run').disabled=true;var r=await J('/ai/incremental/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({month:$('#month').value,baseline:+$('#nb').value,only:$('#only').value,refresh:$('#refresh').checked,exclude_one_off:$('#ex').checked})});
  if(r.s!==200)alert((r.j&&r.j.message)||'Could not start');state()};
+var PAL=['#22d3ee','#818cf8','#f472b6','#fbbf24','#34d399','#fb923c','#a78bfa','#60a5fa','#94a3b8'];
+function sg(v){return (v>=0?'+':'-')+f0(Math.abs(v))}
+function cls(v){return v>0.5?'up':(v<-0.5?'dn':'')}
+function colChart(d){var ms=d.months,vals=ms.map(function(m){return d.total.months[m]||0}),mx=Math.max.apply(null,vals.concat([d.total.baseline,1])),W=520,H=240,L=58,B=30,T=14,bw=Math.min(70,(W-L-10)/ms.length-18),sc=function(v){return H-B-(H-B-T)*v/mx};
+ var o='<svg viewBox="0 0 '+W+' '+H+'" width="100%">';for(var i=0;i<=4;i++){var y=sc(mx*i/4);o+='<line x1="'+L+'" x2="'+(W-6)+'" y1="'+y+'" y2="'+y+'" stroke="#1e2a44"/><text x="'+(L-6)+'" y="'+(y+4)+'" text-anchor="end">'+f0(mx*i/4)+'</text>'}
+ ms.forEach(function(m,i){var x=L+12+i*((W-L-10)/ms.length),isR=m==d.month,v=vals[i];o+='<rect x="'+x+'" y="'+sc(v)+'" width="'+bw+'" height="'+(H-B-sc(v))+'" rx="4" fill="'+(isR?(d.total.incr>=0?'#4ade80':'#f87171'):'#22d3ee')+'"><title>'+ML(m)+': '+f0(v)+'</title></rect><text x="'+(x+bw/2)+'" y="'+(H-10)+'" text-anchor="middle">'+ML(m)+'</text><text class="tt" x="'+(x+bw/2)+'" y="'+(sc(v)-4)+'" text-anchor="middle">'+f0(v)+'</text>'});
+ var yb=sc(d.total.baseline);o+='<line x1="'+L+'" x2="'+(W-6)+'" y1="'+yb+'" y2="'+yb+'" stroke="#fbbf24" stroke-dasharray="5 4"/><text x="'+(W-8)+'" y="'+(yb-4)+'" text-anchor="end" style="fill:#fbbf24">baseline '+f0(d.total.baseline)+'</text></svg>';return o}
+function donut(items){var tot=items.reduce(function(a,x){return a+x.v},0)||1,R=80,r=48,cx=95,cy=95,a0=-Math.PI/2,o='<svg viewBox="0 0 190 190" width="190" height="190">';
+ items.forEach(function(x,i){var a1=a0+2*Math.PI*x.v/tot;if(items.length==1)a1=a0+2*Math.PI-1e-4;var lg=(a1-a0)>Math.PI?1:0,p=[cx+R*Math.cos(a0),cy+R*Math.sin(a0),cx+R*Math.cos(a1),cy+R*Math.sin(a1),cx+r*Math.cos(a1),cy+r*Math.sin(a1),cx+r*Math.cos(a0),cy+r*Math.sin(a0)];
+  o+='<path d="M'+p[0]+' '+p[1]+'A'+R+' '+R+' 0 '+lg+' 1 '+p[2]+' '+p[3]+'L'+p[4]+' '+p[5]+'A'+r+' '+r+' 0 '+lg+' 0 '+p[6]+' '+p[7]+'Z" fill="'+PAL[i%PAL.length]+'"><title>'+esc(x.n)+': '+f0(x.v)+' ('+(100*x.v/tot).toFixed(1)+'%)</title></path>';a0=a1});
+ o+='<text x="95" y="92" text-anchor="middle" class="tt" style="font-size:15px;font-weight:600">'+f0(tot)+'</text><text x="95" y="108" text-anchor="middle">total</text></svg>';
+ return '<div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">'+o+'<div class="lg" style="flex-direction:column;margin:0">'+items.map(function(x,i){return '<span><i style="background:'+PAL[i%PAL.length]+'"></i>'+esc(x.n.length>34?x.n.slice(0,33)+'…':x.n)+' · '+f0(x.v)+' ('+(100*x.v/tot).toFixed(0)+'%)</span>'}).join('')+'</div></div>'}
+function hbars(rows,n){rows=rows.filter(function(x){return Math.abs(x.incr)>0.5}).slice(0,n);if(!rows.length)return '<p class="muted">No change.</p>';var mx=Math.max.apply(null,rows.map(function(x){return Math.abs(x.incr)})),W=520,lw=190,rh=24,H=rows.length*rh+6,mid=lw+(W-lw-60)/2,half=(W-lw-60)/2,o='<svg viewBox="0 0 '+W+' '+H+'" width="100%">';
+ rows.forEach(function(x,i){var y=i*rh+4,w=half*Math.abs(x.incr)/mx,pos=x.incr>=0,nm=x.name.length>30?x.name.slice(0,29)+'…':x.name;o+='<text x="'+(lw-6)+'" y="'+(y+14)+'" text-anchor="end">'+esc(nm)+'</text><rect x="'+(pos?mid:mid-w)+'" y="'+y+'" width="'+Math.max(w,1)+'" height="16" rx="3" fill="'+(pos?'#4ade80':'#f87171')+'"><title>'+esc(x.name)+'  baseline '+f0(x.baseline)+' → '+f0(x.report)+'  ('+sg(x.incr)+')</title></rect><text class="tt" x="'+(pos?mid+w+4:mid-w-4)+'" y="'+(y+13)+'" text-anchor="'+(pos?'start':'end')+'">'+sg(x.incr)+'</text>'});
+ return o+'<line x1="'+mid+'" x2="'+mid+'" y1="0" y2="'+H+'" stroke="#334155"/></svg>'}
+function trend(d){var ms=d.months,sv=d.svcs.slice().sort(function(a,b){return Math.max.apply(null,ms.map(function(m){return b.months[m]||0}))-Math.max.apply(null,ms.map(function(m){return a.months[m]||0}))}).slice(0,5),mx=1;sv.forEach(function(x){ms.forEach(function(m){mx=Math.max(mx,x.months[m]||0)})});
+ var W=520,H=240,L=58,B=30,T=14,xs=function(i){return L+20+i*((W-L-40)/Math.max(ms.length-1,1))},ys=function(v){return H-B-(H-B-T)*v/mx},o='<svg viewBox="0 0 '+W+' '+H+'" width="100%">';
+ for(var i=0;i<=4;i++){var y=ys(mx*i/4);o+='<line x1="'+L+'" x2="'+(W-6)+'" y1="'+y+'" y2="'+y+'" stroke="#1e2a44"/><text x="'+(L-6)+'" y="'+(y+4)+'" text-anchor="end">'+f0(mx*i/4)+'</text>'}
+ ms.forEach(function(m,i){o+='<text x="'+xs(i)+'" y="'+(H-10)+'" text-anchor="middle">'+ML(m)+'</text>'});
+ sv.forEach(function(x,k){var pts=ms.map(function(m,i){return xs(i)+','+ys(x.months[m]||0)}).join(' ');o+='<polyline fill="none" stroke="'+PAL[k]+'" stroke-width="2.2" points="'+pts+'"/>';ms.forEach(function(m,i){o+='<circle cx="'+xs(i)+'" cy="'+ys(x.months[m]||0)+'" r="3.5" fill="'+PAL[k]+'"><title>'+esc(x.name)+' · '+ML(m)+': '+f0(x.months[m]||0)+'</title></circle>'})});
+ return o+'</svg><div class="lg">'+sv.map(function(x,k){return '<span><i style="background:'+PAL[k]+'"></i>'+esc(x.name.length>30?x.name.slice(0,29)+'…':x.name)+'</span>'}).join('')+'</div>'}
+function why(d){var T=d.total,L=[],up=T.incr>=0,mo=ML(d.month),svc=d.svcs,sp=svc.filter(function(x){return x.incr>0.5}).sort(function(a,b){return b.incr-a.incr}),sn=svc.filter(function(x){return x.incr<-0.5}).sort(function(a,b){return a.incr-b.incr}),spT=sp.reduce(function(a,x){return a+x.incr},0),snT=sn.reduce(function(a,x){return a+x.incr},0);
+ L.push('<b>'+mo+' cost is '+f0(T.report)+' against a baseline of '+f0(T.baseline)+': '+(Math.abs(T.incr)<0.5?'no change':'<span class="'+cls(T.incr)+'">'+sg(T.incr)+' ('+pc(T.pct)+')</span>')+'.</b>');
+ if(sp.length)L.push('<b>Growth comes from services:</b> '+sp.slice(0,3).map(function(x){return esc(x.name)+' <span class="up">'+sg(x.incr)+'</span> ('+(spT?Math.round(100*x.incr/spT):0)+'% of all increases; '+f0(x.baseline)+' → '+f0(x.report)+')'}).join('; ')+'.');
+ if(sn.length)L.push('<b>Reductions offsetting it:</b> '+sn.slice(0,3).map(function(x){return esc(x.name)+' <span class="dn">'+sg(x.incr)+'</span> ('+f0(x.baseline)+' → '+f0(x.report)+')'}).join('; ')+'.');
+ var nw=svc.filter(function(x){return x.baseline<=0.5&&x.report>0.5}).sort(function(a,b){return b.report-a.report}),st=svc.filter(function(x){return x.report<=0.5&&x.baseline>0.5}).sort(function(a,b){return b.baseline-a.baseline});
+ if(nw.length)L.push('<b>New this month (no cost in the baseline):</b> '+nw.slice(0,4).map(function(x){return esc(x.name)+' '+f0(x.report)}).join(', ')+'.');
+ if(st.length)L.push('<b>Stopped (cost in the baseline, none now):</b> '+st.slice(0,4).map(function(x){return esc(x.name)+' was '+f0(x.baseline)}).join(', ')+'.');
+ var tp=d.subs.slice().sort(function(a,b){return b.report-a.report})[0];if(tp)L.push('<b>Highest-cost subscription in '+mo+':</b> '+esc(tp.name)+' '+f0(tp.report)+' ('+(T.report?Math.round(100*tp.report/T.report):0)+'% of the total; '+sg(tp.incr)+' vs baseline).');
+ var ts=svc.slice().sort(function(a,b){return b.report-a.report})[0];if(ts)L.push('<b>Highest-cost service in '+mo+':</b> '+esc(ts.name)+' '+f0(ts.report)+' ('+(T.report?Math.round(100*ts.report/T.report):0)+'% of the total; '+sg(ts.incr)+' vs baseline).');
+ var tr=d.res.slice().sort(function(a,b){return b.incr-a.incr})[0];if(tr&&tr.incr>0.5)L.push('<b>Biggest single resource increase:</b> '+esc(tr.name)+' '+sg(tr.incr)+'.');
+ return '<ul style="margin:0;padding-left:18px;line-height:1.8">'+L.map(function(x){return '<li>'+x+'</li>'}).join('')+'</ul>'}
+function dtable(rows,n,cols){return '<div class="tw" style="max-height:340px"><table><thead><tr><th>'+cols+'</th><th>Baseline</th><th>Report month</th><th>Incremental</th></tr></thead><tbody>'+rows.slice(0,n).map(function(x){return '<tr><td style="text-align:left;white-space:normal">'+esc(x.name)+'</td><td>'+f0(x.baseline)+'</td><td>'+f0(x.report)+'</td><td class="'+cls(x.incr)+'">'+sg(x.incr)+'</td></tr>'}).join('')+'</tbody></table></div>'}
+async function openDash(m,code){var D=$('#dash'),B=$('#dbody');D.style.display='block';document.body.style.overflow='hidden';B.innerHTML='<p class="muted">Loading…</p>';var r=await J('/ai/incremental/detail?month='+encodeURIComponent(m)+'&code='+encodeURIComponent(code));
+ if(r.s!==200){B.innerHTML='<p>'+esc((r.j&&r.j.error)||'Could not load')+'</p><button class="sec" onclick="closeDash()">Close</button>';return}
+ var d=r.j,T=d.total,svc=d.svcs.slice().sort(function(a,b){return b.report-a.report}),top=svc.filter(function(x){return x.report>0.5}).slice(0,8),rest=svc.filter(function(x){return x.report>0.5}).slice(8).reduce(function(a,x){return a+x.report},0),items=top.map(function(x){return {n:x.name,v:x.report}});if(rest>0.5)items.push({n:'Other services',v:rest});
+ var oo=d.oneoff.filter(function(x){return Math.abs(x.report)>0.005||Math.abs(x.baseline)>0.005}),ooT=Object.keys(d.one_off).reduce(function(a,k){return a+d.one_off[k]},0);
+ var kp=[['Baseline ('+d.base.map(ML).join(', ')+' avg)',f0(T.baseline),''],[ML(d.month)+' actual cost',f0(T.report),''],['Incremental',sg(T.incr),cls(T.incr)],['Growth %',pc(T.pct),cls(T.incr)],['One-off charges '+(d.usage_only?'(excluded)':'(included)'),f0(ooT),'']];
+ B.innerHTML='<div class="ctl"><h2 style="margin:0">'+esc(d.name)+' <span class="muted" style="font-size:13px">profile '+esc(d.code)+'</span></h2><span style="flex:1"></span><button class="sec" id="dx">⬇ Excel</button><button id="dc">Close ✕</button></div>'
+ +'<p class="muted" style="margin:4px 0 0">'+ML(d.month)+' vs average of '+d.base.map(ML).join(' / ')+' · actual cost, USD'+(d.usage_only?', usage only':'')+'</p>'
+ +'<div class="kpis">'+kp.map(function(k){return '<div class="k"><small>'+esc(k[0])+'</small><b'+(k[2]?' class="'+k[2]+'"':'')+'>'+esc(k[1])+'</b></div>'}).join('')+'</div>'
+ +'<div class="card"><h3>Why the cost changed</h3>'+why(d)+'</div>'
+ +'<div class="grid2" style="margin-top:14px"><div class="card c0"><h3>Monthly cost vs baseline</h3>'+colChart(d)+'</div><div class="card c0"><h3>Top 5 services, month by month</h3>'+trend(d)+'</div><div class="card c0"><h3>'+ML(d.month)+' cost by service</h3>'+donut(items)+'</div>'
+ +'<div class="card c0"><h3>Incremental by subscription</h3>'+hbars(d.subs.slice().sort(function(a,b){return Math.abs(b.incr)-Math.abs(a.incr)}),10)+'</div><div class="card c0"><h3>Incremental by service</h3>'+hbars(d.svcs.slice().sort(function(a,b){return Math.abs(b.incr)-Math.abs(a.incr)}),10)+'</div>'
+ +'<div class="card c0"><h3>Incremental by resource group</h3>'+hbars(d.rgs,10)+'</div><div class="card c0"><h3>Incremental by resource</h3>'+(d.no_resources?'<p class="muted">Too many resources for this customer: the resource-level view is left out.</p>':hbars(d.res,10))+'</div></div>'
+ +'<div class="grid2"><div class="card"><h3>By subscription</h3>'+dtable(d.subs,30,'Subscription')+'</div><div class="card"><h3>By service</h3>'+dtable(d.svcs,40,'Service')+'</div>'
+ +'<div class="card"><h3>By resource group (largest changes)</h3>'+dtable(d.rgs,30,'Subscription / resource group')+'</div><div class="card"><h3>By resource (largest changes)</h3>'+(d.no_resources?'<p class="muted">Not available for this customer.</p>':dtable(d.res,40,'Resource (service)'))+'</div></div>'
+ +'<div class="card"><h3>One-off charges</h3>'+(oo.length?dtable(oo,30,'Subscription · charge type'):'<p class="muted">None in these months.</p>')+'</div>'
+ +(d.notes&&d.notes.length?'<div class="card"><h3>Notes</h3><p class="muted">'+d.notes.map(esc).join('<br>')+'</p></div>':'');
+ $('#dc').onclick=closeDash;$('#dx').onclick=function(){dl('/ai/incremental/file?month='+encodeURIComponent(d.month)+'&name='+encodeURIComponent(d.file))};D.scrollTop=0}
+function closeDash(){$('#dash').style.display='none';document.body.style.overflow=''}
+document.addEventListener('keydown',function(e){if(e.key=='Escape')closeDash()});
 state();
 </script></body></html>"""

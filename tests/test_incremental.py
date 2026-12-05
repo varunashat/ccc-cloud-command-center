@@ -66,6 +66,11 @@ def test_all_customers_etihad_method(tmp_path):
     r = wb['By Resource']
     assert r['C4'].value == 'ai-foundry-conv-svc' and r['B4'].value == 'rg-aics' and r['A4'].value == 'AI Hub - PPE'
     assert wb['One-off charges']['B4'].value == 'Purchase'
+    d = json.loads((tmp_path / 'detail' / '5151240.json').read_text())          # behind the on-page customer dashboard
+    assert d['name'] == 'Etihad Airways' and abs(d['total']['baseline'] - 110.0) < 1e-9 and abs(d['total']['incr'] - 90.0) < 1e-9
+    assert d['subs'][0]['name'] == 'AI Hub - PPE' and abs(d['subs'][0]['incr'] - 90.0) < 1e-9
+    assert d['svcs'][0]['name'] == 'SaaS' and d['res'][0]['name'].startswith('ai-foundry-conv-svc') and d['file'] == e['file']
+    assert abs(sum(d['one_off'].values()) - 1000.0) < 1e-9
     sm = openpyxl.load_workbook(tmp_path / s['summary_file'])
     assert sm.sheetnames == ['All customers', 'By Subscription (all)'] and sm['All customers']['A4'].value == 'Etihad Airways'
 
