@@ -12,6 +12,8 @@ import hashlib
 import io
 import json
 import logging
+import math
+import os
 import re
 import threading
 import time
@@ -39,7 +41,8 @@ SYN = {
     'l3': ('servicelevel3', 'servicename', 'metername'),
     'partner': ('partnername', 'partnerorgname'),
     'mpn': ('pgampnid', 'mpnid', 'partnerid'),
-    'dup': ('isacrduplicateatpgalevel',),
+    'dup': ('isduplicateatmpnlevel', 'isacrduplicateatpgalevel'),
+    'location': ('partnerlocation',),
 }
 MONTHS = {m: i for i, m in enumerate(('jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'), 1)}
 
@@ -50,7 +53,8 @@ def _root():
         base = Path(app.ROOT)
     except Exception:
         base = Path(__file__).resolve().parent
-    d = base / 'reports' / 'partner-azure'
+    configured = os.environ.get('CCC_PARTNER_AZURE_ROOT', '').strip()
+    d = Path(configured) if configured else base / 'reports' / 'partner-azure'
     (d / 'layers').mkdir(parents=True, exist_ok=True)
     (d / 'inbox').mkdir(parents=True, exist_ok=True)
     return d
@@ -132,7 +136,7 @@ def classify(channel, attrib, enroll):
     return 'Other'
 
 
-def parse_file(raw, filename=''):
+def parse_file(raw, filename='', *, verified_location=None):
     text = raw.decode('utf-8-sig', errors='replace')
     first = text.split('\n', 1)[0]
     delim = '\t' if first.count('\t') > first.count(',') else ','
@@ -148,6 +152,9 @@ def parse_file(raw, filename=''):
             if n in nh:
                 idx[key] = nh.index(n)
                 break
+    if verified_location is not None:
+        if not verified_location.strip() or any(k not in idx for k in ('month', 'name', 'cid', 'l1', 'l2', 'cost', 'location', 'attrib')):
+            raise ValueError('Scheduled import requires customer ID, month, service levels, attribution, ACR_USD, and verified PartnerLocation.')
     if 'cost' not in idx and 'costsub' not in idx and 'channel' in idx and 'name' in idx:
         cm = {}
         for row in rd:
@@ -167,9 +174,14 @@ def parse_file(raw, filename=''):
     if cost_key == 'costsub':
         warn.append('ACR_USD column missing: used MonthlySubscriptionLevelACR (may repeat across service rows). Re-export with ACR_USD.')
     allrows = [r for r in rd if r and any(r)]
+    if verified_location is not None:
+        if '\ufffd' in text or len(set(nh)) != len(nh):
+            raise ValueError('The scheduled export has invalid encoding or duplicate headers.')
+        if not allrows or any(len(r) != len(header) for r in allrows):
+            raise ValueError('The scheduled export is empty or has incomplete CSV rows.')
     g = lambda row, k: (row[idx[k]].strip() if k in idx and idx[k] < len(row) else '')
     keep_only = False
-    if 'partner' in idx:     # a file listing several partners: keep Seven Seas rows only (if any row matches)
+    if verified_location is None and 'partner' in idx:     # a file listing several partners: keep Seven Seas rows only (if any row matches)
         keep_only = any(PARTNER_NAME_RE.search(g(r, 'partner')) for r in allrows)
     agg = {}
     rows = skipped = 0
@@ -177,6 +189,15 @@ def parse_file(raw, filename=''):
     for row in allrows:
         month = parse_month(g(row, 'month'))
         name = g(row, 'name')
+        if verified_location is not None:
+            if g(row, 'location').casefold() != verified_location.strip().casefold():
+                raise ValueError('The scheduled export contains an unapproved PartnerLocation.')
+            amount = g(row, 'cost').replace(',', '').replace('$', '')
+            amount = ('-' + amount[1:-1]) if amount.startswith('(') and amount.endswith(')') else amount
+            if (not month or not 1 <= int(month[-2:]) <= 12 or not name or
+                    g(row, 'cid').casefold() in ('', 'unknown', 'null', 'none') or
+                    not amount or not math.isfinite(float(amount))):
+                raise ValueError('The scheduled export contains an invalid customer, month, or ACR row.')
         if not month or not name:
             skipped += 1
             continue
@@ -216,13 +237,21 @@ def _save_index(items):
     tmp.replace(p)
 
 
-def add_layer(raw, filename):
+def add_layer(raw, filename, *, verified_location=None, expected_month=None):
+    if len(raw) > MAX_UPLOAD:
+        raise ValueError('The Azure Usage CSV exceeds the import limit.')
+    parsed = None
+    if verified_location is not None:
+        parsed = parse_file(raw, filename, verified_location=verified_location)
+        if expected_month is None or parsed['months'] != [expected_month]:
+            raise ValueError('The scheduled export must contain only the expected reporting month.')
     digest = hashlib.sha256(raw).hexdigest()[:16]
     with LOCK:
         idx = _load_index()
         if any(i['id'] == digest for i in idx):
             return {'duplicate': True, 'id': digest}
-    parsed = parse_file(raw, filename)
+    if parsed is None:
+        parsed = parse_file(raw, filename)
     path = _root() / 'layers' / (digest + '.json.gz')
     with gzip.open(path, 'wt', encoding='utf-8') as f:
         json.dump(parsed['map'] if parsed['kind'] == 'map' else parsed['rows'], f)
@@ -231,6 +260,8 @@ def add_layer(raw, filename):
             'has_services': parsed.get('has_services', False), 'has_subs': parsed.get('has_subs', False), 'has_attrib': parsed.get('has_attrib', False)}
     with LOCK:
         idx = _load_index()
+        if any(i['id'] == digest for i in idx):
+            return {'duplicate': True, 'id': digest}
         idx.append(item)
         _save_index(idx)
     rebuild()
@@ -277,7 +308,7 @@ def _merged_rows():
 
 
 def build_dataset(rows, idx, chmap=None):
-    """Cost shown = every row (as the Power BI report counts each attribution). Unique ACR = rows not flagged IsACRDuplicateAtPGALevel."""
+    """Cost shown = every row (as the Power BI report counts each attribution). Unique ACR excludes rows flagged by the supplied MPN or PGA duplicate column."""
     chmap = chmap or {}
     months = sorted({r[0] for r in rows})
     cust, svc_total, by_attrib = {}, {}, {}
@@ -344,7 +375,7 @@ def build_dataset(rows, idx, chmap=None):
             'enroll': sorted(c['enroll'])[:5], 'by_month': rd2(bm), 'uniq_by_month': rd2(c['uniq']), 'total': round(sum(bm.values()), 2),
             'last': round(last, 2), 'prev': round(prev, 2), 'mom': (round((last - prev) / prev * 100, 1) if prev > 0 else None),
             'first_seen': first, 'spikes': spikes, 'attrib_by_month': {k: rd2(v) for k, v in c['attrib'].items()},
-            'services': {k: rd2(d) for k, d in sorted(c['services'].items(), key=lambda kv: -sum(kv[1].values()))[:60]},
+            'services': {k: rd2(d) for k, d in sorted(c['services'].items(), key=lambda kv: -sum(kv[1].values()))},
             'subs': {k: {'state': v['state'], 'by_month': rd2(v['by_month'])} for k, v in list(c['subs'].items())[:80]},
         })
     out.sort(key=lambda c: -(c['last'] or c['total'] * 0.001))
@@ -399,6 +430,9 @@ def export_xlsx(data, path):
             c.font, c.fill = head, fill
         for r in rows:
             ws.append(r)
+            for cell in ws[ws.max_row]:
+                if isinstance(cell.value, str) and cell.data_type == 'f':
+                    cell.data_type = 's'
         ws.freeze_panes = 'C2' if len(header) > 3 else 'A2'
         for i, h in enumerate(header, 1):
             ws.column_dimensions[L(i)].width = 38 if i == 1 else 16
@@ -446,6 +480,35 @@ def scan_inbox():
     return done
 
 
+def _approved_accounts():
+    return {u.strip().casefold() for u in os.environ.get('CCC_PARTNER_AZURE_USERS', '').split(',') if u.strip()}
+
+
+def run_verified_inbox():
+    import fcntl
+    root = os.environ.get('CCC_PARTNER_AZURE_ROOT', '').strip()
+    location = os.environ.get('CCC_PARTNER_AZURE_LOCATION', '').strip()
+    if not root or not Path(root).is_absolute() or not Path(root).is_dir() or not location or not _approved_accounts():
+        raise ValueError('Configure the private shared report root, exact approved PartnerLocation, and authorized CCC accounts.')
+    now = dt.datetime.now(dt.timezone.utc).date()
+    month = (now.replace(day=1) - dt.timedelta(days=1)).strftime('%Y-%m')
+    source = _root() / 'inbox' / ('azure-usage-' + month + '.csv')
+    with (_root() / '.scheduled-import.lock').open('a') as mutex:
+        fcntl.flock(mutex, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if source.is_symlink() or not source.is_file():
+            return 'waiting_for_file', month
+        with source.open('rb') as f:
+            raw = f.read(MAX_UPLOAD + 1)
+        result = add_layer(raw, source.name, verified_location=location, expected_month=month)
+        if result.get('duplicate'):
+            published = load_data() or {}
+            if ([i.get('id') for i in published.get('files', [])] != [i.get('id') for i in _load_index()]
+                    or not (_root() / 'Partner_Center_Azure_SevenSeas.xlsx').is_file()):
+                rebuild()
+                return 'recovered', month
+        return ('already_imported' if result.get('duplicate') else 'imported'), month
+
+
 def _watcher():
     time.sleep(45)
     while True:
@@ -466,13 +529,20 @@ def install(handler_cls):
         path = self.path.split('?', 1)[0]
         if path not in ROUTES_GET:
             return real_get(self)
-        if not self._user():
+        user = self._user()
+        if not user:
             if path == '/partner-azure':
                 self.send_response(302); self.send_header('Location', '/'); self.send_header('Content-Length', '0'); self.end_headers()
                 return
             return self.send(401, {'error': 'Sign in first.'})
+        if os.environ.get('CCC_PARTNER_AZURE_ROOT', '').strip() and user.casefold() not in _approved_accounts():
+            return self.send(403, {'error': 'Not authorized for this partner report.'})
         if path == '/partner-azure':
-            return self.send_raw(200, PAGE.replace('__CGNAV__', NAV).encode('utf-8'), 'text/html; charset=utf-8', 'no-store')
+            page = PAGE.replace('__CGNAV__', NAV)
+            if os.environ.get('CCC_PARTNER_AZURE_ROOT', '').strip():
+                page = page.replace('<div class="hero">', '<style>#drop{display:none}</style><div class="hero">', 1)
+                page = page.replace('Files saved in the inbox folder are picked up automatically every few hours.', 'Updates are published after the scheduled import validates a complete monthly Partner Center file.')
+            return self.send_raw(200, page.encode('utf-8'), 'text/html; charset=utf-8', 'no-store')
         if path == '/ai/partner-azure/status':
             return self.send(200, public_state())
         if path == '/ai/partner-azure/data':
@@ -499,6 +569,8 @@ def install(handler_cls):
             return self.send(403, {'error': 'Invalid origin'})
         if not self._user():
             return self.send(401, {'error': 'Sign in first.'})
+        if os.environ.get('CCC_PARTNER_AZURE_ROOT', '').strip():
+            return self.send(403, {'error': 'This report uses the verified scheduled import only.'})
         try:
             size = int(self.headers.get('Content-Length', '0') or 0)
             if not 0 < size <= MAX_UPLOAD:
@@ -524,7 +596,8 @@ def install(handler_cls):
     handler_cls.do_GET = do_GET
     handler_cls.do_POST = do_POST
     handler_cls._pa_installed = True
-    threading.Thread(target=_watcher, daemon=True).start()
+    if not os.environ.get('CCC_PARTNER_AZURE_ROOT', '').strip():
+        threading.Thread(target=_watcher, daemon=True).start()
 
 
 NAV = r"""<script id="ccc-pa-nav">(function(){var L=[['/partner-azure','Partner Center Azure (EA / CSP)','Every Seven Seas Azure customer, EA or CSP, monthly cost and services'],['/boq-compliance','BOQ alignment check','Compare a customer BOQ with what is deployed: what changed, when and by whom'],['/waf-assessment','Azure Well-Architected assessment','Pick a customer directory and subscriptions: 5-pillar assessment with usage metrics, right-sizing and a PDF report'],['/azure-catalog','Azure services and SKUs','Every Azure service and SKU with list prices; price a basket into a BOQ']];
@@ -536,3 +609,12 @@ try:
     from partner_azure_page import PAGE
 except Exception:                                   # keeps the module importable in tests that skip the page
     PAGE = '<!doctype html><title>Partner Center Azure</title>Page unavailable.'
+
+
+if __name__ == '__main__':
+    try:
+        status, month = run_verified_inbox()
+        print(json.dumps({'status': status, 'month': month}))
+    except (OSError, ValueError):
+        print(json.dumps({'status': 'rejected', 'detail': 'Verify storage, approved scope, and the monthly CSV schema.'}))
+        raise SystemExit(1)
