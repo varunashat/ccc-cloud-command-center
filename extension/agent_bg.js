@@ -4,8 +4,9 @@ const AGENT_CCC = 'https://cloud-command-center.icyhill-ea3b0d83.uaenorth.azurec
 const AGENT_HOME = 'https://www.google.com/';
 const hostOk = (u) => { try { const x = new URL(u); const h = x.hostname; return x.protocol === 'https:' && h.includes('.') && !x.username && !x.password && !/^(localhost|[0-9.]+|\[.*\])$/.test(h) && !/\.(local|internal|localhost)$/.test(h); } catch (e) { return false; } };
 const AKEY = 'agent_state';
-const getA = async () => (await chrome.storage.session.get(AKEY))[AKEY] || {};
-const setA = (v) => chrome.storage.session.set({ [AKEY]: v });
+const laneKey = (lane) => (!lane || lane === 'main' ? AKEY : AKEY + ':' + lane);
+const getA = async (lane) => (await chrome.storage.session.get(laneKey(lane)))[laneKey(lane)] || {};
+const setA = (v, lane) => chrome.storage.session.set({ [laneKey(lane)]: v });
 
 // ---- injected into every frame of the agent tab (must be self-contained)
 function observeInFrame(limit) {
@@ -67,23 +68,24 @@ function actInFrame(a) {
   }
 }
 
-async function agentTab() {
-  const st = await getA();
+async function agentTab(lane) {
+  const st = await getA(lane);
   if (!st.tabId) return null;
   try { const t = await chrome.tabs.get(st.tabId); return t; } catch (e) { return null; }
 }
 
 async function agentOp(m, sender) {
   if (!sender.tab || !String(sender.tab.url || '').startsWith(AGENT_CCC + '/')) throw new Error('not from Cloud Command Center');
+  const lane = /^[a-z0-9]{1,12}$/i.test(String(m.lane || '')) ? String(m.lane) : 'main';
   if (m.op === 'ping') return { ok: true, version: chrome.runtime.getManifest().version };
   if (m.op === 'open') {
-    let t = await agentTab();
+    let t = await agentTab(lane);
     const url = m.url && hostOk(m.url) ? m.url : AGENT_HOME;
-    if (!t) { t = await chrome.tabs.create({ url, active: true }); await setA({ tabId: t.id }); } else await chrome.tabs.update(t.id, { url, active: true });
+    if (!t) { t = await chrome.tabs.create({ url, active: lane === 'main' }); await setA({ tabId: t.id }, lane); } else await chrome.tabs.update(t.id, { url, active: lane === 'main' });
     return { ok: true, tabId: t.id };
   }
-  if (m.op === 'close') { const t = await agentTab(); await setA({}); if (t) chrome.tabs.remove(t.id).catch(() => {}); return { ok: true }; }
-  const tab = await agentTab();
+  if (m.op === 'close') { const t = await agentTab(lane); await setA({}, lane); if (t) chrome.tabs.remove(t.id).catch(() => {}); return { ok: true }; }
+  const tab = await agentTab(lane);
   if (!tab) throw new Error('The agent tab was closed. Send your request again.');
   if (!hostOk(tab.url)) throw new Error('The agent tab is on a page the agent may not use (' + (new URL(tab.url).hostname || tab.url) + '). Stopped for safety.');
   if (m.op === 'observe') {
@@ -100,14 +102,14 @@ async function agentOp(m, sender) {
       if (f.frameId === 0) text = f.result.text;
       for (const e of f.result.elements) { if (g >= 120) break; g++; map[g] = { frameId: f.frameId, l: e.l }; elements.push({ ...e, id: g, l: undefined }); }
     }
-    await setA({ tabId: tab.id, map });
+    await setA({ tabId: tab.id, map }, lane);
     return { url: tab.url, title: tab.title || '', elements, text };
   }
   if (m.op === 'act') {
     const a = m.action || {};
     if (a.do === 'goto') { if (!hostOk(a.url)) return { result: 'refused: host not allowed' }; await chrome.tabs.update(tab.id, { url: a.url }); return { result: 'ok' }; }
     if (a.do === 'wait') { await new Promise((r) => setTimeout(r, 1500)); return { result: 'ok' }; }
-    const st = await getA();
+    const st = await getA(lane);
     const target = a.id ? (st.map || {})[a.id] : { frameId: 0, l: 0 };
     if (a.id && !target) return { result: 'element not found' };
     const res = await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [target.frameId] }, func: actInFrame, args: [{ ...a, l: target.l }] });

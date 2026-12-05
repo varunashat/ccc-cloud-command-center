@@ -233,7 +233,9 @@ def dispatch(owner, body, chat):
             job.update(stop=True, status='stopped')
             save(path, job)
             return job
-        if action == 'selftest':
+        if action == 'combine':
+            snapshot = {'task': job['task'], 'jobs': body.get('jobs')}
+        elif action == 'selftest':
             snapshot = dict(job)
         elif action == 'alternatives':
             snapshot = dict(job)
@@ -245,6 +247,16 @@ def dispatch(owner, body, chat):
             return {'ok': 'ok' in (answer or '').lower(), 'detail': 'model ' + str(model)}
         except Exception as error:  # report, never hide, a Foundry failure
             return {'ok': False, 'detail': str(error)[:200]}
+    if action == 'combine':
+        parts = []
+        for jid in (snapshot.get('jobs') or [])[:6]:
+            other = folder / (uuid.UUID(str(jid)).hex + '.json')
+            if other.exists():
+                j = read(other)
+                parts.append('--- ' + j['task'][:200] + '\nRESULT: ' + str(j.get('summary') or j.get('blocker') or j.get('wait_user') or 'no result')[:2500])
+        answer, _ = chat([{'role': 'system', 'content': 'You compare shopping or research results gathered in parallel from different websites. Use only the facts given; say clearly if a site gave nothing. Be concise, give a ranked recommendation with prices and links if present.'},
+                          {'role': 'user', 'content': 'ORIGINAL REQUEST: ' + snapshot['task'] + '\n\n' + '\n'.join(parts)}], 1200)
+        return {'summary': answer}
     if action == 'alternatives':
         return {'alternatives': alternatives(snapshot, chat)}
     with LOCK:

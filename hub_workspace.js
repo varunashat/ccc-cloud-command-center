@@ -1010,6 +1010,46 @@
         window.postMessage({ src: "ccc-page", type: "agent", id, op, ...extra }, location.origin);
       });
     }
+    const STORES = { amazon: "https://www.amazon.ae/", noon: "https://www.noon.com/uae-en/", carrefour: "https://www.carrefouruae.com/", lulu: "https://www.luluhypermarket.com/", talabat: "https://www.talabat.com/uae", ebay: "https://www.ebay.com/", aliexpress: "https://www.aliexpress.com/", sharaf: "https://uae.sharafdg.com/", namshi: "https://www.namshi.com/uae-en/" };
+    async function runParallel(task, sites) {
+      logLine("Working on " + sites.join(" and ") + " at the same time, each in its own tab.");
+      const lanes = sites.map((site, i) => ({ site, lane: "s" + i, job: crypto.randomUUID() }));
+      stopButton.hidden = false;
+      async function runOne(l) {
+        const sub = task + "\n\nIMPORTANT: work ONLY on " + l.site + " (other sites are handled by someone else in parallel). Finish with a short list of the best options found: name, size/weight, price, offer, rating, link.";
+        await deployAgentApi({ action: "start", id: l.job, task: sub, consent: true, context: "", images: [] });
+        await ext("open", { lane: l.lane, url: STORES[l.site] });
+        await new Promise((r) => setTimeout(r, 5000));
+        let results = [];
+        for (let step = 1; step <= 120 && !stopRequested; step++) {
+          const observation = await ext("observe", { lane: l.lane });
+          const out = await deployAgentApi({ action: "step", id: l.job, observation, results, approve: false });
+          results = [];
+          const thought = out.log.length ? out.log[out.log.length - 1].thought : "";
+          if (step % 4 === 1) logLine(`[${l.site} ${step}] ${thought}`);
+          if (out.done) { logLine(`${l.site}: finished.`); return; }
+          if (out.blocked || out.status === "blocked") { logLine(`${l.site}: blocked - ${out.blocked || out.blocker}`); return; }
+          if (out.status === "failed" || out.status === "stopped") return;
+          if (out.wait_user) { logLine(`${l.site}: needs you - ${out.wait_user} (open its tab, then ask again)`); return; }
+          for (const action of out.actions) {
+            if (stopRequested) break;
+            const r = await ext("act", { action, lane: l.lane });
+            results.push(`${action.do} ${action.id || ""} -> ${r.result}`);
+            await new Promise((resolve) => setTimeout(resolve, 900));
+          }
+          if (!out.actions.length) await new Promise((resolve) => setTimeout(resolve, 1500));
+        }
+      }
+      await Promise.all(lanes.map((l) => runOne(l).catch((e) => logLine(`${l.site}: error - ${e.message}`))));
+      if (!stopRequested) {
+        const res = await deployAgentApi({ action: "combine", id: lanes[0].job, jobs: lanes.map((l) => l.job) });
+        logLine("Comparison:\n" + res.summary);
+      }
+      for (const l of lanes) ext("close", { lane: l.lane }).catch(() => {});
+      flushQueue();
+      refreshHistory().catch(() => {});
+      stopButton.hidden = true;
+    }
     async function runAgent(task, original, attempt = 0) {
       stopRequested = false;
       lastTask = original || task;
@@ -1023,6 +1063,12 @@
       const ping = await ext("ping", {}, 4000);
       if (!ping || !ping.ok || (parseInt(ping.version, 10) < 2 || (parseInt(ping.version, 10) === 2 && parseInt(String(ping.version).split(".")[1], 10) < 1)))
         throw new Error("Update the CCC browser extension to v2.1 first (see extension/README in the repo).");
+      const wantedSites = Object.keys(STORES).filter((k) => new RegExp("\\b" + k + "\\b", "i").test(task));
+      if (attempt === 0 && wantedSites.length >= 2 && parseInt(String(ping.version).split(".")[1], 10) >= 2) {
+        jobReady = true;
+        try { await runParallel(task, wantedSites.slice(0, 4)); } catch (error) { logLine("Error: " + error.message); stopButton.hidden = true; }
+        return;
+      }
       agentJob = crypto.randomUUID();
       await deployAgentApi({ action: "start", id: agentJob, task, consent: true, context: startContext || threadContext(), images: startImages.splice(0) });
       startContext = "";
