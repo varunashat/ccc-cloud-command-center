@@ -44,6 +44,9 @@ SYN = {
     'dup': ('isduplicateatmpnlevel', 'isacrduplicateatpgalevel'),
     'location': ('partnerlocation',),
 }
+VERIFIED_HEADERS = set('''pgampnid mpnid partnername partnerlocation subscriptionid month servicelevel1
+servicelevel2 usageunits usagequantity customername customertenantid customermarket
+partnerattributiontype isacrduplicateatpgalevel acrusd'''.split())
 MONTHS = {m: i for i, m in enumerate(('jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'), 1)}
 
 
@@ -136,7 +139,7 @@ def classify(channel, attrib, enroll):
     return 'Other'
 
 
-def parse_file(raw, filename='', *, verified_location=None):
+def parse_file(raw, filename='', *, verified_location=None, verified_partner=None):
     text = raw.decode('utf-8-sig', errors='replace')
     first = text.split('\n', 1)[0]
     delim = '\t' if first.count('\t') > first.count(',') else ','
@@ -153,8 +156,10 @@ def parse_file(raw, filename='', *, verified_location=None):
                 idx[key] = nh.index(n)
                 break
     if verified_location is not None:
-        if not verified_location.strip() or any(k not in idx for k in ('month', 'name', 'cid', 'l1', 'l2', 'cost', 'location', 'attrib')):
-            raise ValueError('Scheduled import requires customer ID, month, service levels, attribution, ACR_USD, and verified PartnerLocation.')
+        if not verified_location.strip() or not (verified_partner or '').strip() or not VERIFIED_HEADERS <= set(nh):
+            raise ValueError('Scheduled import requires the full Azure Usage schema and approved partner and location.')
+        idx.update(name=nh.index('customername'), cid=nh.index('customertenantid'),
+                   dup=nh.index('isacrduplicateatpgalevel'), sub=nh.index('subscriptionid'))
     if 'cost' not in idx and 'costsub' not in idx and 'channel' in idx and 'name' in idx:
         cm = {}
         for row in rd:
@@ -180,6 +185,8 @@ def parse_file(raw, filename='', *, verified_location=None):
         if not allrows or any(len(r) != len(header) for r in allrows):
             raise ValueError('The scheduled export is empty or has incomplete CSV rows.')
     g = lambda row, k: (row[idx[k]].strip() if k in idx and idx[k] < len(row) else '')
+    if verified_location is not None and not any(g(r, 'sub').casefold() not in ('', 'unknown', 'null', 'none') for r in allrows):
+        raise ValueError('The scheduled export contains no subscription detail.')
     keep_only = False
     if verified_location is None and 'partner' in idx:     # a file listing several partners: keep Seven Seas rows only (if any row matches)
         keep_only = any(PARTNER_NAME_RE.search(g(r, 'partner')) for r in allrows)
@@ -192,6 +199,11 @@ def parse_file(raw, filename='', *, verified_location=None):
         if verified_location is not None:
             if g(row, 'location').casefold() != verified_location.strip().casefold():
                 raise ValueError('The scheduled export contains an unapproved PartnerLocation.')
+            if g(row, 'partner').casefold() != verified_partner.strip().casefold():
+                raise ValueError('The scheduled export contains an unapproved PartnerName.')
+            flag = g(row, 'dup').casefold()
+            if flag not in ('0', '1', 'true', 'false'):
+                raise ValueError('The scheduled export contains an invalid PGA duplicate flag.')
             amount = g(row, 'cost').replace(',', '').replace('$', '')
             amount = ('-' + amount[1:-1]) if amount.startswith('(') and amount.endswith(')') else amount
             if (not month or not 1 <= int(month[-2:]) <= 12 or not name or
@@ -208,7 +220,7 @@ def parse_file(raw, filename='', *, verified_location=None):
         svc = ' / '.join(x for x in (g(row, 'l1'), g(row, 'l2'), g(row, 'l3')) if x and x.upper() != 'UNKNOWN') or '(not split)'
         cid = g(row, 'cid') or name.upper()
         key = (month, cid, name, svc, g(row, 'attrib'), g(row, 'channel'), g(row, 'enroll'), g(row, 'sub'), g(row, 'state'),
-               1 if g(row, 'dup') in ('1', 'True', 'true') else 0)
+               1 if g(row, 'dup').casefold() in ('1', 'true') else 0)
         agg[key] = agg.get(key, 0.0) + _num(g(row, cost_key))
     if not agg:
         raise ValueError('No usable rows found in the file.')
@@ -237,12 +249,12 @@ def _save_index(items):
     tmp.replace(p)
 
 
-def add_layer(raw, filename, *, verified_location=None, expected_month=None):
+def add_layer(raw, filename, *, verified_location=None, verified_partner=None, expected_month=None):
     if len(raw) > MAX_UPLOAD:
         raise ValueError('The Azure Usage CSV exceeds the import limit.')
     parsed = None
     if verified_location is not None:
-        parsed = parse_file(raw, filename, verified_location=verified_location)
+        parsed = parse_file(raw, filename, verified_location=verified_location, verified_partner=verified_partner)
         if expected_month is None or parsed['months'] != [expected_month]:
             raise ValueError('The scheduled export must contain only the expected reporting month.')
     digest = hashlib.sha256(raw).hexdigest()[:16]
@@ -308,7 +320,7 @@ def _merged_rows():
 
 
 def build_dataset(rows, idx, chmap=None):
-    """Cost shown = every row (as the Power BI report counts each attribution). Unique ACR excludes rows flagged by the supplied MPN or PGA duplicate column."""
+    """Cost shown = every row (as the Power BI report counts each attribution). Unique ACR excludes rows flagged by the supplied duplicate column (PGA for verified scheduled imports)."""
     chmap = chmap or {}
     months = sorted({r[0] for r in rows})
     cust, svc_total, by_attrib = {}, {}, {}
@@ -488,8 +500,9 @@ def run_verified_inbox():
     import fcntl
     root = os.environ.get('CCC_PARTNER_AZURE_ROOT', '').strip()
     location = os.environ.get('CCC_PARTNER_AZURE_LOCATION', '').strip()
-    if not root or not Path(root).is_absolute() or not Path(root).is_dir() or not location or not _approved_accounts():
-        raise ValueError('Configure the private shared report root, exact approved PartnerLocation, and authorized CCC accounts.')
+    partner = os.environ.get('CCC_PARTNER_AZURE_NAME', '').strip()
+    if not partner or not root or not Path(root).is_absolute() or not Path(root).is_dir() or not location or not _approved_accounts():
+        raise ValueError('Configure the private shared report root, exact approved PartnerName and PartnerLocation, and authorized CCC accounts.')
     now = dt.datetime.now(dt.timezone.utc).date()
     month = (now.replace(day=1) - dt.timedelta(days=1)).strftime('%Y-%m')
     source = _root() / 'inbox' / ('azure-usage-' + month + '.csv')
@@ -499,7 +512,7 @@ def run_verified_inbox():
             return 'waiting_for_file', month
         with source.open('rb') as f:
             raw = f.read(MAX_UPLOAD + 1)
-        result = add_layer(raw, source.name, verified_location=location, expected_month=month)
+        result = add_layer(raw, source.name, verified_location=location, verified_partner=partner, expected_month=month)
         if result.get('duplicate'):
             published = load_data() or {}
             if ([i.get('id') for i in published.get('files', [])] != [i.get('id') for i in _load_index()]

@@ -20,17 +20,37 @@ class ScheduledImport(unittest.TestCase):
         env = patch.dict(os.environ, {
             'CCC_PARTNER_AZURE_ROOT': str(self.root),
             'CCC_PARTNER_AZURE_LOCATION': 'Approved Test Location',
+            'CCC_PARTNER_AZURE_NAME': 'Approved Test Partner',
             'CCC_PARTNER_AZURE_USERS': 'analyst@example.test',
         })
         env.start()
         self.addCleanup(env.stop)
         today = dt.datetime.now(dt.timezone.utc).date()
         self.month = (today.replace(day=1) - dt.timedelta(days=1)).strftime('%Y-%m')
-        header = 'Month,ServiceLevel1,ServiceLevel2,CustomerName,CustomerTenantId,PartnerLocation,PartnerAttributionType,IsDuplicateAtMpnLevel,ACR_USD\n'
+        header = ('Month,ServiceLevel1,ServiceLevel2,CustomerName,CustomerTenantId,PartnerLocation,'
+                  'PartnerAttributionType,IsACRDuplicateAtPGALevel,ACR_USD,SubscriptionId,PartnerName,'
+                  'PGAMpnId,MPNId,UsageUnits,UsageQuantity,CustomerMarket\n')
+        details = 'fixture-sub,Approved Test Partner,fixture-pga,fixture-mpn,hours,1,Test Market\n'
         self.csv = (header
-                    + f'{self.month},Compute,VM,Sample Client,fixture-id,Approved Test Location,CSP Tier 2,0,123.25\n'
-                    + f'{self.month},Compute,VM,Sample Client,fixture-id,Approved Test Location,PAL,1,123.25\n'
-                    + f'{self.month},Storage,Blob,Sample Client,fixture-id,Approved Test Location,CSP Tier 2,0,11.75\n').encode()
+                    + f'{self.month},Compute,VM,Sample Client,fixture-id,Approved Test Location,CSP Tier 2,0,123.25,' + details
+                    + f'{self.month},Compute,VM,Sample Client,fixture-id,Approved Test Location,PAL,1,123.25,' + details
+                    + f'{self.month},Storage,Blob,Sample Client,fixture-id,Approved Test Location,CSP Tier 2,0,11.75,' + details).encode()
+
+    def test_corrected_snapshot_changes_only_expected_month(self):
+        before = (dt.date.fromisoformat(self.month + '-01') - dt.timedelta(days=1)).strftime('%Y-%m')
+        old = self.csv.replace(self.month.encode(), before.encode())
+        pa.add_layer(old, 'prior.csv', verified_location='Approved Test Location',
+                     verified_partner='Approved Test Partner', expected_month=before)
+        path = self.root / 'inbox' / f'azure-usage-{self.month}.csv'
+        path.write_bytes(self.csv)
+        self.assertEqual(pa.run_verified_inbox(), ('imported', self.month))
+        path.write_bytes(self.csv.replace(b',11.75,', b',21.75,'))
+        self.assertEqual(pa.run_verified_inbox(), ('imported', self.month))
+        self.assertEqual(pa.run_verified_inbox(), ('already_imported', self.month))
+        data = pa.load_data()
+        self.assertEqual(data['by_month'], {before: 258.25, self.month: 268.25})
+        self.assertEqual(data['unique_by_month'], {before: 135, self.month: 145})
+        self.assertEqual(data['customers'][0]['subs']['fixture-sub']['by_month'], data['by_month'])
 
     def test_file_to_dashboard_and_replay(self):
         self.assertEqual(pa.run_verified_inbox(), ('waiting_for_file', self.month))
@@ -95,6 +115,10 @@ class ScheduledImport(unittest.TestCase):
         p = self.root / 'inbox' / f'azure-usage-{self.month}.csv'
         for corrupt in (
             self.csv.replace(b'Approved Test Location', b'Unapproved', 1),
+            self.csv.replace(b'Approved Test Partner', b'Other Partner', 1),
+            self.csv.replace(b'IsACRDuplicateAtPGALevel', b'IsDuplicateAtMpnLevel'),
+            self.csv.replace(b'SubscriptionId', b'SubscriptionOmitted'),
+            self.csv.replace(b',PAL,1,', b',PAL,unknown,'),
             self.csv.replace(self.month.encode(), b'2020-01', 1),
             self.csv.replace(b',11.75', b',NaN'),
             self.csv.replace(b',11.75', b''),
