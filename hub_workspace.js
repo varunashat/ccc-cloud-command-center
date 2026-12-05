@@ -796,11 +796,23 @@
       for (const release of sayWaiters.splice(0)) release();
       return true;
     }
+    const queuedTasks = [];
+    // A message that starts with "also" or names a different job is a NEW task, not a correction of the one running.
+    function looksLikeNewTask(text) {
+      return /^\s*(also|and also|another|one more|new task|next)\b/i.test(text) || (/\b(best|cheapest|deal|compare|find out)\b/i.test(text) && text.length > 40 && Object.keys(STORES).some((k) => new RegExp("\\b" + k + "\\b", "i").test(text)));
+    }
     function startRun(runner, text) {
       const promise = runner(text)
         .catch((error) => logLine("Error: " + error.message))
         .finally(() => {
           if (runPromise === promise) runPromise = null;
+          const next = queuedTasks.shift();
+          if (next && !stopRequested) {
+            logLine("Starting your next request now: " + next.text.slice(0, 120));
+            startContext = threadContext();
+            startImages = next.imgs;
+            startRun(next.runner, next.text);
+          }
         });
       runPromise = promise;
     }
@@ -1427,6 +1439,11 @@
         input.value = "";
         grow();
         status.textContent = "";
+        if (runPromise && !stopRequested && looksLikeNewTask(text)) {
+          queuedTasks.push({ text, imgs, runner: modes.laptop.checked ? runLaptop : runAgent });
+          logLine("Got it. That is a separate request, so I will run it right after the current one finishes (" + queuedTasks.length + " waiting). Send \"stop\" to cancel the current one.");
+          return;
+        }
         if (runPromise && !stopRequested && (await sayToRun(text, imgs))) return;
         if (runPromise) await runPromise;
         startContext = earlier;
