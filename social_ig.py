@@ -357,6 +357,22 @@ def add_media(user, body):
         copy = make_copy(instruction or 'Write a caption for this upload.', [mime and 'data:%s;base64,%s' % (mime, base64.b64encode(raw).decode())] if kind == 'image' else [])
     except (LookupError, ValueError) as e:
         log('copy-failed', error=e)
+    if kind == 'image' and body.get('video'):
+        if video_provider() != 'fal':
+            raise ValueError('Photo-to-video needs the Azure AI Foundry video model (see the AI video chip).')
+        if not body.get('consent'):
+            raise ValueError('Please confirm that the person in the photo is you, or an adult who agreed, before making a video of them.')
+        post = _new_post('reel', 'photo-video', copy, [], ai_generated=True, status='generating')
+        post['id'] = pid
+        post['ref_photo'] = name
+        post['video_prompt'] = instruction or 'The person from the photo moves naturally and smiles at the camera.'
+        with LOCK:
+            rows = posts()
+            rows.append(post)
+            _put_posts(rows)
+        log('draft', pid)
+        threading.Thread(target=generate_video, args=(pid,), daemon=True).start()
+        return post
     post = _new_post(kind, 'upload', copy, [name])
     post['id'] = pid
     return _save_draft(post)
@@ -670,7 +686,7 @@ def fal_headers():
     return {'Authorization': 'Bearer ' + _mi_token('https://cognitiveservices.azure.com/.default')}
 
 
-def fal_clip(prompt, dest, audio=False):
+def fal_clip(prompt, dest, audio=False, image=None):
     """One real generated clip: submit, poll, download. Returns seconds generated."""
     ep = env('CCC_FAL_ENDPOINT').rstrip('/')
     import ai_assist
@@ -685,7 +701,9 @@ def fal_clip(prompt, dest, audio=False):
             return _http(*a, **k)
         except RuntimeError as e:
             raise RuntimeError('video %s: %s' % (what, e))
-    job = step('submit', 'POST', '%s/text-to-video/%s' % (base, variant), body, fal_headers(), timeout=120)
+    if image:
+        body['image_url'] = image
+    job = step('submit', 'POST', '%s/%s/%s' % (base, 'image-to-video' if image else 'text-to-video', variant), body, fal_headers(), timeout=120)
     rid = job.get('request_id') or job.get('id')
     if not rid:
         raise RuntimeError('The video model returned no request id.')
@@ -731,15 +749,22 @@ def fal_video(pid):
     global SCENES_SYSTEM
     old, SCENES_SYSTEM = SCENES_SYSTEM, FAL_SCENES_SYSTEM
     try:
-        scenes = make_scenes(prompt, n)
+        scenes = make_scenes(prompt + ('\nA reference photo of one person is used for every shot: write each shot about that same person doing the action; do not describe their face.' if post.get('ref_photo') else ''), n)
     finally:
         SCENES_SYSTEM = old
     per = float(env('CCC_FAL_USD_PER_SEC') or 0.12)
+    ref = None
+    if post.get('ref_photo'):
+        src = m / Path(post['ref_photo']).name
+        small = m / (pid + '_ref.jpg')
+        _ff(['-i', str(src), '-vf', "scale='min(1080,iw)':-2", '-q:v', '3', str(small)], timeout=120)
+        ref = 'data:image/jpeg;base64,' + base64.b64encode(small.read_bytes()).decode()
+        small.unlink(missing_ok=True)
     clips, cost = [], 0.0
     for i, sc in enumerate(scenes):
         _patch(pid, error='', progress='clip %d of %d' % (i + 1, len(scenes)))
         clip = m / ('%s_c%d.mp4' % (pid, i))
-        got = fal_clip(sc, clip)
+        got = fal_clip(sc, clip, image=ref)
         clips.append(clip)
         cost += got * per
         log('video-scene', pid, cost=got * per)
