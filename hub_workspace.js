@@ -1076,12 +1076,30 @@
             for (const action of out.actions) { const r = await ext("act", { action, lane: win.lane }); results.push(`${action.do} ${action.id || ""} -> ${r.result}`); await new Promise((resolve) => setTimeout(resolve, 900)); }
             if (!out.actions.length) await new Promise((resolve) => setTimeout(resolve, 1500));
           }
-          for (const l of lanes) if (l !== win) ext("close", { lane: l.lane }).catch(() => {});
+          for (const l of lanes) {
+            const item = res.bests && res.bests[l.site];
+            if (l === win || !item) continue;
+            logLine("Opening the best " + l.site + " option so you can see it: " + item);
+            try {
+              const showJob = crypto.randomUUID();
+              await deployAgentApi({ action: "start", id: showJob, task: "On " + l.site + ", find this exact item: " + item + ". Open its product page and stop there. Do NOT add to cart, check out or pay. Finish by saying its price.", consent: true, context: "", images: [] });
+              let rs = [];
+              for (let step = 1; step <= 25 && !stopRequested; step++) {
+                const observation = await ext("observe", { lane: l.lane });
+                const out = await deployAgentApi({ action: "step", id: showJob, observation, results: rs, approve: false });
+                rs = [];
+                if (out.done || out.blocked || out.wait_user || ["blocked", "failed", "stopped"].includes(out.status)) { logLine(l.site + ": " + (out.summary || out.wait_user || out.blocked || "stopped")); break; }
+                for (const action of out.actions) { const r = await ext("act", { action, lane: l.lane }); rs.push(`${action.do} ${action.id || ""} -> ${r.result}`); await new Promise((resolve) => setTimeout(resolve, 900)); }
+                if (!out.actions.length) await new Promise((resolve) => setTimeout(resolve, 1500));
+              }
+            } catch (e) { logLine(l.site + ": could not open its best option (" + e.message + ")"); }
+          }
+          logLine("Both store tabs are left open for you.");
           flushQueue(); refreshHistory().catch(() => {}); stopButton.hidden = true;
           return;
         }
       }
-      for (const l of lanes) ext("close", { lane: l.lane }).catch(() => {});
+      logLine("Both store tabs are left open for you.");
       flushQueue();
       refreshHistory().catch(() => {});
       stopButton.hidden = true;
@@ -1113,7 +1131,8 @@
       stopButton.hidden = false;
       logLine("Started. Opening your browser...");
       try {
-        await ext("open", { url: /azure|portal|subscription|vnet|resource group|virtual machine|firewall|app service|entra|aks|storage account/i.test(task) ? "https://portal.azure.com/" : "https://www.google.com/" });
+        const oneSite = Object.keys(STORES).filter((k) => new RegExp("\\b" + k + "\\b", "i").test(task));
+        await ext("open", { url: oneSite.length === 1 && !/azure|portal|subscription/i.test(task) ? STORES[oneSite[0]] : /azure|portal|subscription|vnet|resource group|virtual machine|firewall|app service|entra|aks|storage account/i.test(task) ? "https://portal.azure.com/" : "https://www.google.com/" });
         await new Promise((r) => setTimeout(r, 5000));
         let results = [];
         for (let step = 1; step <= 250 && !stopRequested; step++) {

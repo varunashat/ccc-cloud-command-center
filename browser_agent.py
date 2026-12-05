@@ -30,6 +30,9 @@ DESTRUCTIVE = re.compile(r'\b(delete|remove|purge|detach|deallocate|erase|destro
 COMMIT = re.compile(r'\b(place (your )?order|buy now|buy it now|pay now|pay with|proceed to pay|make payment|confirm (order|purchase|payment)|complete (order|purchase)|purchase|send|publish|post|tweet|reply|submit (order|payment))\b', re.I)
 DO = {'click', 'type', 'select', 'scroll', 'press', 'goto', 'wait'}
 
+PRICE_HINT = ('\nPRICE HISTORY: the task asks about an earlier price. Do NOT stop at a search page. Open the product page on the store itself and look for a price history chart or a "lowest price in 30/365 days" note (Amazon shows one on many product pages). Then try a comparison site that lists previous prices (for example ae.pricena.com) or a price tracker for that store. Report only prices you actually saw and where you saw them; if no dated price exists, say so plainly and give the lowest and list prices you did see.')
+PRICE_ASK = re.compile(r'last month|previous price|price history|earlier price|how much was|was the price|last week|price (a|one) month', re.I)
+
 SYSTEM = """You operate the operator's own web browser to carry out the TASK end to end, like a careful personal assistant (the way Claude works with a browser): the Azure portal, GitHub, Google, Amazon, Noon, Zomato, any website.
 Each turn you get the TASK, what you did so far, and the visible CONTROLS as "[id] kind | label | value | options | ctx", plus PAGE text.
 Ids change every turn: use only ids from the latest list. Reply with ONLY one JSON object:
@@ -254,11 +257,12 @@ def dispatch(owner, body, chat):
             if other.exists():
                 j = read(other)
                 parts.append('--- ' + j['task'][:200] + '\nRESULT: ' + str(j.get('summary') or j.get('blocker') or j.get('wait_user') or 'no result')[:2500])
-        answer, _ = chat([{'role': 'system', 'content': 'You compare results gathered in parallel from different websites. Use only the facts given. Reply in at most 6 short lines, no story. Format: first line "CHEAPEST: <site> - <product, pack size> - <price> (<how much cheaper than the next>)". Then one line per site: "<site>: <price> | <price per unit if known> | <offer or delivery in a few words>" ranked cheapest first, marking the dearest as "most expensive". If a site gave nothing, say "<site>: no result". Finish with one last line exactly like: WINNER: <site name in lower case>|<exact product name and pack size to add to the cart>. If no site gave a usable price, write WINNER: none.'},
+        answer, _ = chat([{'role': 'system', 'content': 'You compare results gathered in parallel from different websites. Use only the facts given. Reply in at most 6 short lines, no story. Format: first line "CHEAPEST: <site> - <product, pack size> - <price> (<how much cheaper than the next>)". Then one line per site: "<site>: <price> | <price per unit if known> | <offer or delivery in a few words>" ranked cheapest first, marking the dearest as "most expensive". If a site gave nothing, say "<site>: no result". Before the WINNER line add one line per site that had a result, exactly like: BEST: <site name in lower case>|<exact product name and pack size>. Finish with one last line exactly like: WINNER: <site name in lower case>|<exact product name and pack size to add to the cart>. If no site gave a usable price, write WINNER: none.'},
                           {'role': 'user', 'content': 'ORIGINAL REQUEST: ' + snapshot['task'] + '\n\n' + '\n'.join(parts)}], 1200)
         winner = re.search(r'WINNER:\s*([a-z0-9 ]+?)\s*\|\s*(.+)', answer or '', re.I)
-        text = re.sub(r'\n?WINNER:.*$', '', answer or '', flags=re.S).strip()
-        return {'summary': text, 'winner': {'site': winner.group(1).strip().lower(), 'item': winner.group(2).strip()[:200]} if winner else None}
+        bests = {m.group(1).strip().lower(): m.group(2).strip()[:200] for m in re.finditer(r'^BEST:\s*([a-z0-9 ]+?)\s*\|\s*(.+)$', answer or '', re.I | re.M)}
+        text = re.sub(r'\n?(BEST:[^\n]*\n?)*WINNER:.*$', '', re.sub(r'^BEST:.*$', '', answer or '', flags=re.M), flags=re.S).strip()
+        return {'bests': bests, 'summary': text, 'winner': {'site': winner.group(1).strip().lower(), 'item': winner.group(2).strip()[:200]} if winner else None}
     if action == 'alternatives':
         return {'alternatives': alternatives(snapshot, chat)}
     with LOCK:
@@ -283,6 +287,8 @@ def dispatch(owner, body, chat):
     message = ('TASK: ' + job['task'] + '\nCONVERSATION SO FAR:\n' + job.get('context', '')[-2500:] + '\nNEW OPERATOR MESSAGES: ' + (' | '.join(inbox) or 'none') + '\nPREVIOUS WORK (operator history, use if the task refers to earlier work):\n' + agent_store.memory(owner, job['id']) + '\nDONE SO FAR: ' + ' | '.join(job['history'][-14:]) +
                '\nMEMORY (relevant earlier chats, notes, saved files):\n' + memory_store.recall(owner, job['task'] + ' ' + ' '.join(inbox), exclude_ref=key[:12]) + '\nMCP TOOLS:\n' + mcp_client.catalog(owner) + '\nMCP RESULTS:\n' + '\n'.join(job.get('mcp_results', [])[-4:]) + '\nCATALOGUE (official price list, exact names):\n' + job.get('catalog', '') + '\nPAGE: ' + obs['title'] + ' ' + obs['url'] + '\nPAGE TEXT: ' + obs['text'] +
                '\nCONTROLS:\n' + controls(obs))
+    if PRICE_ASK.search(job['task'] + ' ' + ' '.join(inbox)):
+        message += PRICE_HINT
     answer, model = attachments.ask(chat, SYSTEM, message, 1500, images)
     reply = _parse(answer)
     pending = []
