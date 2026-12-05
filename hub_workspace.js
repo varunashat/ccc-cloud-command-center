@@ -1026,7 +1026,8 @@
           const out = await deployAgentApi({ action: "step", id: l.job, observation, results, approve: false });
           results = [];
           const thought = out.log.length ? out.log[out.log.length - 1].thought : "";
-          if (step % 4 === 1) logLine(`[${l.site} ${step}] ${thought}`);
+          logLine(`[${l.site} ${step}] ${thought}`);
+          for (const note of out.log.length ? out.log[out.log.length - 1].notes : []) logLine(`   ${l.site} ! ${note}`);
           if (out.done) { logLine(`${l.site}: finished.`); return; }
           if (out.blocked || out.status === "blocked") { logLine(`${l.site}: blocked - ${out.blocked || out.blocker}`); return; }
           if (out.status === "failed" || out.status === "stopped") return;
