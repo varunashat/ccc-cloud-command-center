@@ -68,3 +68,17 @@ def test_all_customers_etihad_method(tmp_path):
     assert wb['One-off charges']['B4'].value == 'Purchase'
     sm = openpyxl.load_workbook(tmp_path / s['summary_file'])
     assert sm.sheetnames == ['All customers', 'By Subscription (all)'] and sm['All customers']['A4'].value == 'Etihad Airways'
+
+
+def test_huge_customer_skips_resource_sheet_and_crash_customer_is_skipped(tmp_path, monkeypatch):
+    C.PACE = 0
+    monkeypatch.setattr(I, 'MAX_QUERY_ROWS', 2)          # anything over 2 rows counts as 'too big'
+    az = C.Azure(fake=fake)
+    base = I.baseline_months('2026-11')
+    p = I.run_all(C, az, 'pcn.8372436B', base + ['2026-11'], base, '2026-11', tmp_path, '', False, True, lambda *a: None, None, skip=['7'])
+    s = json.loads(p.read_text())
+    by = {c['code']: c for c in s['customers']}
+    e = by['5151240']
+    assert e['status'] == 'ok' and abs(e['incr'] - 90.0) < 1e-9 and any('By Resource sheet is left out' in n for n in e['notes'])
+    assert 'By Resource' not in openpyxl.load_workbook(tmp_path / e['file']).sheetnames
+    assert by['7']['status'] == 'failed' and 'Skipped' in by['7']['status_text']

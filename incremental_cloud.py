@@ -87,16 +87,29 @@ def safe(s):
 
 
 # ----------------------------------------------------------------------------- Azure reading
-class _Filtered:
-    """Passes every Cost Management query through with a dataset filter added (the engine's query has none)."""
+MAX_QUERY_ROWS = 60000          # one query may not hold more rows than this (memory: the app has 1 GB)
 
-    def __init__(self, az, flt):
-        self.az, self.flt, self.fake = az, flt, getattr(az, 'fake', None)
+
+class TooBig(Exception):
+    pass
+
+
+class _Filtered:
+    """Passes every Cost Management query through with a dataset filter added (the engine's query has none),
+    and stops a query that returns more rows than the app can safely hold."""
+
+    def __init__(self, az, flt, limit=None):
+        self.az, self.flt, self.fake, self.limit, self.rows = az, flt, getattr(az, 'fake', None), limit, 0
 
     def call(self, method, url, body=None, **k):
         if self.flt and isinstance(body, dict) and isinstance(body.get('dataset'), dict):
             body['dataset']['filter'] = self.flt
-        return self.az.call(method, url, body, **k)
+        r = self.az.call(method, url, body, **k)
+        if self.limit:
+            self.rows += len(((r or {}).get('properties') or {}).get('rows') or [])
+            if self.rows > self.limit:
+                raise TooBig()
+        return r
 
 
 def read_customer(C, az, cust, months, cache_dir, exclude_one_off=True):
@@ -117,8 +130,15 @@ def read_customer(C, az, cust, months, cache_dir, exclude_one_off=True):
         subs = q('subs_all', ['SubscriptionId', 'SubscriptionName'], usage)
     data = {'subs': subs,
             'sub_rg': q('sub_rg' if usage.flt else 'sub_rg_all', ['SubscriptionName', 'ResourceGroupName'], usage),
-            'res_svc': q('res_svc' if usage.flt else 'res_svc_all', ['ResourceId', 'ServiceName'], usage),
             'charges': q('charges', ['SubscriptionName', 'ChargeType'], az)}
+    try:
+        data['res_svc'] = q('res_svc' if usage.flt else 'res_svc_all', ['ResourceId', 'ServiceName'],
+                            _Filtered(az, usage.flt, MAX_QUERY_ROWS))
+    except TooBig:
+        # too many resources to hold safely: services from a smaller query, no resource-level sheet
+        notes.append(f'More than {MAX_QUERY_ROWS:,} resource cost rows: the By Resource sheet is left out; By Service comes from a service-level query.')
+        data['res_svc'] = [dict(r, ResourceId='') for r in q('svc' if usage.flt else 'svc_all', ['ServiceName'], usage)]
+        data['no_resources'] = True
     data['notes'] = notes
     data['usage_only'] = bool(usage.flt)
     return data
@@ -181,8 +201,8 @@ def analyse(data, base, month):
     return {'months': months, 'base': base, 'month': month, 'total': S, 'one_off': one,
             'subs': subs, 'rgs': rgs, 'svcs': svcs, 'res': res, 'oneoff': oneoff,
             'top_subs': top(subs), 'top_svcs': top(svcs), 'top_rgs': top(rgs, fmt=lambda k: f'{k[0]} / {k[1]}'),
-            'top_res': top(res, fmt=lambda k: f'{k[2]} ({k[3]}, {k[0]})'),
-            'usage_only': data.get('usage_only', True), 'notes': data.get('notes', [])}
+            'top_res': [] if data.get('no_resources') else top(res, fmt=lambda k: f'{k[2]} ({k[3]}, {k[0]})'),
+            'usage_only': data.get('usage_only', True), 'notes': data.get('notes', []), 'no_resources': data.get('no_resources', False)}
 
 
 # ----------------------------------------------------------------------------- Excel
@@ -321,8 +341,9 @@ def customer_workbook(cust, an, path, pulled, account):
     _sheet(wb.create_sheet('By Resource Group'), 'Same baseline. Resource group within subscription.', ['SubscriptionName', 'ResourceGroupName'],
            an['rgs'], base, month, [34, 48], 'C4')
     _sheet(wb.create_sheet('By Service'), 'Same baseline. Azure service (ServiceName).', ['ServiceName'], an['svcs'], base, month, [40], 'B4')
-    _sheet(wb.create_sheet('By Resource'), 'Same baseline. Resource-level cost; "(not tied to a resource)" = charges Azure books without a resource.',
-           ['SubscriptionName', 'ResourceGroupName', 'Resource', 'ServiceName'], an['res'], base, month, [30, 36, 48, 26], 'E4', MAX_RESOURCE_ROWS)
+    if not an.get('no_resources'):
+        _sheet(wb.create_sheet('By Resource'), 'Same baseline. Resource-level cost; "(not tied to a resource)" = charges Azure books without a resource.',
+               ['SubscriptionName', 'ResourceGroupName', 'Resource', 'ServiceName'], an['res'], base, month, [30, 36, 48, 26], 'E4', MAX_RESOURCE_ROWS)
     oo = wb.create_sheet('One-off charges')
     oo['A1'] = 'Charges that are not usage (reservation / savings plan / Marketplace purchases, refunds). Not included in the other sheets.'
     oo['A1'].font = Font(italic=True, color='555555')
@@ -419,13 +440,13 @@ def summary_workbook(rows, base, month, path, pulled, account):
 
 
 # ----------------------------------------------------------------------------- run
-def _run(user, month, nbase, only, refresh, exclude_one_off):
+def _run(user, month, nbase, only, refresh, exclude_one_off, skip=(), resumes=0):
     import cost_growth_cloud as CG
     base = baseline_months(month, nbase)
     months = base + [month]
     out = _root() / month
     out.mkdir(parents=True, exist_ok=True)
-    st = dict(status='running', user=user, month=month, base=base, only=only or '', error='', refresh=refresh,
+    st = dict(status='running', user=user, month=month, base=base, only=only or '', error='', refresh=refresh, skip=list(skip), resumes=resumes,
               started=dt.datetime.now().isoformat(timespec='seconds'), progress={'i': 0, 'n': 0, 'current': ''}, log=[])
     save_state(st)
     stop = threading.Event()
@@ -446,7 +467,7 @@ def _run(user, month, nbase, only, refresh, exclude_one_off):
         tok = CG._token_getter(user)
         tok()
         az = C.Azure(token_fn=tok)
-        summary = run_all(C, az, CG.ACCOUNT, months, base, month, out, only, refresh, exclude_one_off, log, st)
+        summary = run_all(C, az, CG.ACCOUNT, months, base, month, out, only, refresh, exclude_one_off, log, st, skip)
         st.update(status='done', finished=dt.datetime.now().isoformat(timespec='seconds'), summary=str(summary))
         log('Finished.')
     except BaseException as e:
@@ -457,7 +478,7 @@ def _run(user, month, nbase, only, refresh, exclude_one_off):
         save_state(st)
 
 
-def run_all(C, az, account, months, base, month, out, only, refresh, exclude_one_off, log, st=None):
+def run_all(C, az, account, months, base, month, out, only, refresh, exclude_one_off, log, st=None, skip=()):
     acct, profs = C.find_account(az, account)
     acct_name = (acct.get('properties') or {}).get('displayName') or acct.get('name')
     custs = C.list_customers(az, acct, profs, only or None)
@@ -472,8 +493,14 @@ def run_all(C, az, account, months, base, month, out, only, refresh, exclude_one
                 time.sleep(60)
         for i, c in enumerate(pending, 1):
             if st is not None:
-                st['progress'] = {'i': len(rows) + 1, 'n': len(custs), 'current': c['name']}
+                st['progress'] = {'i': len(rows) + 1, 'n': len(custs), 'current': c['name'], 'code': c['code']}
+                save_state(st)                       # the customer being read must be on disk if the app goes down
             log(f"[{len(rows) + 1}/{len(custs)}] {c['name']} ({c['code']})")
+            if c['code'] in skip or c['name'] in skip:
+                rows[c['code']] = {'name': c['name'], 'code': c['code'], 'status': 'failed',
+                                   'status_text': 'Skipped: the app went down while reading this customer. Run it on its own (Only these customers).'}
+                log('    skipped (the app went down while reading it last time)')
+                continue
             cache = out / 'cache' / safe(c['code'])
             if refresh and rnd == 0 and cache.is_dir():
                 for f in cache.iterdir():
@@ -497,6 +524,9 @@ def run_all(C, az, account, months, base, month, out, only, refresh, exclude_one
                                    'top_subs': an['top_subs'], 'top_svcs': an['top_svcs'], 'top_rgs': an['top_rgs'][:3],
                                    'top_res': an['top_res'][:3], 'notes': an['notes'], '_subs': an['subs']}
                 log(f"    baseline {T['baseline']:,.0f}  {month} {T['report']:,.0f}  incremental {T['incr']:+,.0f}")
+                del data, an
+                import gc
+                gc.collect()
             except C.Busy:
                 later.append(c)
                 log('    Azure is throttling this one; will come back to it')
@@ -524,7 +554,7 @@ def run_all(C, az, account, months, base, month, out, only, refresh, exclude_one
     return out / 'summary.json'
 
 
-def start_run(user, month=None, nbase=3, only='', refresh=False, exclude_one_off=True):
+def start_run(user, month=None, nbase=3, only='', refresh=False, exclude_one_off=True, skip=(), resumes=0):
     with _LOCK:
         t = _JOB.get('thread')
         if t and t.is_alive():
@@ -534,7 +564,7 @@ def start_run(user, month=None, nbase=3, only='', refresh=False, exclude_one_off
             return False, 'Pick a month in the past.'
         nbase = max(1, min(int(nbase or 3), 12))
         only = re.sub(r'[^A-Za-z0-9 ,._&()-]', '', str(only or ''))[:400]
-        t = threading.Thread(target=_run, args=(user, month, nbase, only, refresh, exclude_one_off), daemon=True)
+        t = threading.Thread(target=_run, args=(user, month, nbase, only, refresh, exclude_one_off, list(skip), resumes), daemon=True)
         _JOB['thread'] = t
         t.start()
         return True, 'Started.'
@@ -631,12 +661,23 @@ def install(handler_cls):
 
 
 def _resume():
-    """A run cut off by an app restart (deploy, scale-in) carries on by itself; finished customers come from the cache."""
+    """A run cut off by an app restart (deploy, scale-in) carries on by itself, once. The customer it was reading when
+    the app went down is skipped (it may be what brought the app down); finished customers come from the cache."""
     time.sleep(45)
     st = load_state()
-    if st.get('status') == 'running' and st.get('user') and st.get('month') and not (_JOB.get('thread') and _JOB['thread'].is_alive()):
-        logging.info('resuming incremental run for %s', st['month'])
-        start_run(st['user'], st['month'], len(st.get('base') or []) or 3, st.get('only') or '', False, True)
+    if st.get('status') != 'running' or (_JOB.get('thread') and _JOB['thread'].is_alive()):
+        return
+    if st.get('resumes', 0) >= 1 or not (st.get('user') and st.get('month')):
+        st.update(status='failed', error='Stopped: the app restarted during this run twice. Run it again; finished customers are kept.')
+        save_state(st)
+        return
+    skip = list(st.get('skip') or [])
+    cur = (st.get('progress') or {}).get('code') or (st.get('progress') or {}).get('current')
+    if cur and cur not in skip:
+        skip.append(cur)
+    logging.info('resuming incremental run for %s, skipping %s', st['month'], skip)
+    start_run(st['user'], st['month'], len(st.get('base') or []) or 3, st.get('only') or '', False, True,
+              skip=skip, resumes=st.get('resumes', 0) + 1)
 
 
 PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
