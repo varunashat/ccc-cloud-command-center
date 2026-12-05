@@ -596,6 +596,68 @@
       modes[value] = radio;
     }
     panel.append(modeRow);
+    // ---- MCP servers and memory
+    const extras = document.createElement("details");
+    extras.style.cssText = "margin:10px 0;border:1px solid #293950;border-radius:12px;padding:10px 14px;";
+    const sum = document.createElement("summary");
+    sum.textContent = "Connections (MCP servers) and memory";
+    sum.style.cursor = "pointer";
+    extras.append(sum);
+    async function sup(body) {
+      const r = await fetch("/api/supervisor", { method: "POST", headers: { "Content-Type": "application/json", "X-Local-Token": token }, body: JSON.stringify(body) });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || "Request failed.");
+      return d;
+    }
+    const mcpBox = document.createElement("div");
+    const memBox = document.createElement("div");
+    const note = document.createElement("small");
+    const mk = (tag, attrs = {}, text = "") => { const e = document.createElement(tag); Object.assign(e, attrs); if (text) e.textContent = text; return e; };
+    async function drawMcp() {
+      const { servers } = await sup({ channel: "mcp", action: "list" });
+      mcpBox.replaceChildren(mk("h3", {}, "MCP servers the agent can use"));
+      if (!servers.length) mcpBox.append(mk("p", {}, "None connected yet. Add the https address of any remote MCP server; the agent then sees its tools and can call them (tools that change data ask your approval first)."));
+      for (const s of servers) {
+        const row = mk("div");
+        row.style.cssText = "display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:6px 0";
+        row.append(mk("b", {}, s.name), mk("span", {}, s.url), mk("span", {}, s.error ? "Error: " + s.error : s.tools + " tools" + (s.has_token ? " · token saved" : "")));
+        const t = mk("button", { type: "button" }, "Test"); t.onclick = async () => { t.disabled = true; try { await sup({ channel: "mcp", action: "test", name: s.name }); } catch (e) { note.textContent = e.message; } await drawMcp(); };
+        const r = mk("button", { type: "button" }, "Remove"); r.onclick = async () => { await sup({ channel: "mcp", action: "remove", name: s.name }); await drawMcp(); };
+        row.append(t, r);
+        mcpBox.append(row);
+      }
+      const form = mk("div");
+      form.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;margin-top:8px";
+      const n = mk("input", { placeholder: "name, e.g. github" }), u = mk("input", { placeholder: "https://server.example.com/mcp", size: 36 }), k = mk("input", { type: "password", placeholder: "access token (optional)", autocomplete: "off" });
+      const add = mk("button", { type: "button" }, "Connect");
+      add.onclick = async () => { add.disabled = true; note.textContent = ""; try { const r = await sup({ channel: "mcp", action: "add", name: n.value, url: u.value, token: k.value }); note.textContent = r.ok ? "Connected: " + r.tools + " tools." : "Saved, but: " + r.error; } catch (e) { note.textContent = e.message; } await drawMcp(); };
+      form.append(n, u, k, add);
+      mcpBox.append(form);
+    }
+    async function drawMem() {
+      const st = await sup({ channel: "memory", action: "files" });
+      memBox.replaceChildren(mk("h3", {}, "Memory"));
+      memBox.append(mk("p", {}, `Every message of every chat is remembered and searched before each answer: ${st.messages} items, ${st.files} saved files (${(st.bytes / 1048576).toFixed(1)} MB)${st.blob_backup ? ", backed up to your Azure Blob storage" : ""}.`));
+      const q = mk("input", { placeholder: "Tell it something to always remember", size: 40 });
+      const qb = mk("button", { type: "button" }, "Remember");
+      qb.onclick = async () => { if (!q.value.trim()) return; await sup({ channel: "memory", action: "remember", text: q.value }); q.value = ""; note.textContent = "Remembered."; await drawMem(); };
+      const f = mk("input", { type: "file" });
+      const fb = mk("button", { type: "button" }, "Save file to memory");
+      fb.onclick = async () => {
+        const file = f.files[0];
+        if (!file) return;
+        if (file.size > 4500000) { note.textContent = "Keep files under 4.5 MB here."; return; }
+        const data = await new Promise((res, rej) => { const rd = new FileReader(); rd.onload = () => res(rd.result); rd.onerror = rej; rd.readAsDataURL(file); });
+        const r = await sup({ channel: "memory", action: "save-file", name: file.name, data });
+        note.textContent = `Saved ${r.name}, ${r.indexed_chunks} text parts indexed.`;
+        f.value = ""; await drawMem();
+      };
+      memBox.append(q, qb, mk("br"), f, fb);
+      for (const file of st.files_list || st.files_detail || []) memBox.append(mk("div", {}, file.name));
+    }
+    extras.addEventListener("toggle", () => { if (extras.open) { drawMcp().catch((e) => (note.textContent = e.message)); drawMem().catch((e) => (note.textContent = e.message)); } });
+    extras.append(mcpBox, memBox, note);
+    panel.append(extras);
     const history = document.createElement("select");
     history.setAttribute("aria-label", "Deployment chat history");
     const log = document.createElement("div");

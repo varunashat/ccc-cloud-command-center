@@ -16,6 +16,7 @@ import uuid
 
 import agent_store
 import hub_jobs as hub
+import memory_store
 from laptop import policy
 from supervisor import read, save
 
@@ -191,7 +192,7 @@ def dispatch(owner, body, chat, fetch=None):
         save(path, job)
     identity = policy.sanitize(json.dumps(body.get('identity'))[:1500]) if body.get('identity') else 'not checked yet'
     state = 'PLAN APPROVED by operator: you may run write commands.' if job['plan_approved'] else ('PLAN AWAITING approval.' if job['plan'] else 'No plan yet: discover, then give the PLAN.')
-    message = (f"TASK: {job['task']}\nCONVERSATION SO FAR:\n{job.get('context', '')[-2500:]}\nNEW OPERATOR MESSAGES: {' | '.join(inbox) or 'none'}\nPREVIOUS WORK (operator history, use if the task refers to earlier work):\n{agent_store.memory(owner, job['id'])}\nSTATE: {state}\nLAPTOP: {policy.sanitize(json.dumps(body.get('laptop') or {}), 600)}\nIDENTITY: {identity}\n"
+    message = (f"TASK: {job['task']}\nCONVERSATION SO FAR:\n{job.get('context', '')[-2500:]}\nNEW OPERATOR MESSAGES: {' | '.join(inbox) or 'none'}\nPREVIOUS WORK (operator history, use if the task refers to earlier work):\n{agent_store.memory(owner, job['id'])}\nMEMORY (relevant earlier chats, notes, saved files):\n{memory_store.recall(owner, job['task'] + ' ' + ' '.join(inbox), exclude_ref=str(job['id'])[:12])}\nSTATE: {state}\nLAPTOP: {policy.sanitize(json.dumps(body.get('laptop') or {}), 600)}\nIDENTITY: {identity}\n"
                f"HISTORY: {' | '.join(job['history'][-12:])}\nPLAN: {json.dumps(job['plan'])[:2500] if job['plan'] else 'none'}\nLATEST RESULTS:\n{evidence([r for r in results if isinstance(r, dict)])}")
     answer, model = attachments.ask(chat, SYSTEM, message, 2000, images)
     reply = _parse(answer)

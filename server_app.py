@@ -30,6 +30,8 @@ import deploy_chat
 import browser_agent
 import laptop_agent
 import agent_store
+import mcp_client
+import memory_store
 import live_workflow
 import weather_console
 import weather_page
@@ -436,6 +438,10 @@ class Handler(app.Handler):
                         return self.send(200, {'filename': name, 'pdf_base64': base64.b64encode(pdf).decode('ascii')})
                     answer = hub_jobs.dispatch(who, payload, caller)
                     return self.send(200, answer)
+                if payload.get('channel') == 'mcp':
+                    return self.send(200, mcp_client.dispatch(current_user(), payload))
+                if payload.get('channel') == 'memory':
+                    return self.send(200, memory_store.dispatch(current_user(), payload))
                 if payload.get('channel') == 'chat-history':
                     return self.send(200, agent_store.dispatch(current_user(), payload))
                 if payload.get('channel') == 'laptop-agent':

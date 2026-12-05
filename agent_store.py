@@ -8,6 +8,7 @@ import threading
 import uuid
 
 import hub_jobs as hub
+import memory_store
 from supervisor import read, save
 
 LOCK = threading.Lock()
@@ -31,6 +32,8 @@ def note(owner, kind, job_id, entries):
             raise ValueError('Chat unavailable.')
         job = read(path)
         job['transcript'] = (job.get('transcript', []) + clean)[-MAX_ENTRIES:]
+        for e in clean:
+            memory_store.add(owner, e['role'], e['text'], 'chat', str(job_id)[:12])
         job['updated'] = hub.now()
         save(path, job)
     return {'saved': len(clean)}
