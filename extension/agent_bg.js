@@ -85,6 +85,7 @@ async function agentOp(m, sender) {
     if (!t) { t = await chrome.tabs.create({ url, active: lane === 'main' }); await setA({ tabId: t.id }, lane); } else await chrome.tabs.update(t.id, { url, active: lane === 'main' });
     return { ok: true, tabId: t.id };
   }
+  if (m.op === 'focus') { const t = await agentTab(lane); if (t) await chrome.tabs.update(t.id, { active: true }); return { ok: !!t }; }
   if (m.op === 'close') { const t = await agentTab(lane); await setA({}, lane); if (t) chrome.tabs.remove(t.id).catch(() => {}); return { ok: true }; }
   const tab = await agentTab(lane);
   if (!tab) throw new Error('The agent tab was closed. Send your request again.');

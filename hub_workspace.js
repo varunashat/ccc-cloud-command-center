@@ -1024,28 +1024,38 @@
         await ext("open", { lane: l.lane, url: STORES[l.site] });
         await new Promise((r) => setTimeout(r, 5000));
         logLine(`${l.site}: reading the page...`);
-        let results = [];
+        let results = [], errors = 0;
         for (let step = 1; step <= 120 && !stopRequested; step++) {
-          const observation = await ext("observe", { lane: l.lane }, 60000);
-          const out = await withTimeout(deployAgentApi({ action: "step", id: l.job, observation, results, approve: false }), 120000, "model step");
-          results = [];
-          const thought = out.log.length ? out.log[out.log.length - 1].thought : "";
-          logLine(`[${l.site} ${step}] ${thought}`);
-          for (const note of out.log.length ? out.log[out.log.length - 1].notes : []) logLine(`   ${l.site} ! ${note}`);
-          if (out.done) { logLine(`${l.site}: finished.`); return; }
-          if (out.blocked || out.status === "blocked") { logLine(`${l.site}: blocked - ${out.blocked || out.blocker}`); return; }
-          if (out.status === "failed" || out.status === "stopped") return;
-          if (out.wait_user) { logLine(`${l.site}: needs you - ${out.wait_user} (open its tab, then ask again)`); return; }
-          for (const action of out.actions) {
-            if (stopRequested) break;
-            const r = await ext("act", { action, lane: l.lane });
-            results.push(`${action.do} ${action.id || ""} -> ${r.result}`);
-            await new Promise((resolve) => setTimeout(resolve, 900));
+          try {
+            if (errors) await ext("focus", { lane: l.lane }).catch(() => {});
+            const observation = await ext("observe", { lane: l.lane }, 60000);
+            const out = await withTimeout(deployAgentApi({ action: "step", id: l.job, observation, results, approve: false }), 120000, "model step");
+            results = [];
+            errors = 0;
+            const thought = out.log.length ? out.log[out.log.length - 1].thought : "";
+            logLine(`[${l.site} ${step}] ${thought}`);
+            for (const note of out.log.length ? out.log[out.log.length - 1].notes : []) logLine(`   ${l.site} ! ${note}`);
+            if (out.done) { logLine(`${l.site}: finished.`); return; }
+            if (out.blocked || out.status === "blocked") { logLine(`${l.site}: blocked - ${out.blocked || out.blocker}`); return; }
+            if (out.status === "failed" || out.status === "stopped") return;
+            if (out.wait_user) { logLine(`${l.site}: needs you - ${out.wait_user} (open its tab, then ask again)`); return; }
+            for (const action of out.actions) {
+              if (stopRequested) break;
+              const r = await ext("act", { action, lane: l.lane });
+              results.push(`${action.do} ${action.id || ""} -> ${r.result}`);
+              await new Promise((resolve) => setTimeout(resolve, 900));
+            }
+            if (!out.actions.length) await new Promise((resolve) => setTimeout(resolve, 1500));
+          } catch (e) {
+            errors++;
+            logLine(`${l.site}: step ${step} problem (${e.message}); trying again${errors >= 4 ? " - giving up on this store" : ""}`);
+            if (errors >= 4) return;
+            results = [];
           }
-          if (!out.actions.length) await new Promise((resolve) => setTimeout(resolve, 1500));
         }
       }
-      await Promise.all(lanes.map((l) => runOne(l).catch((e) => logLine(`${l.site}: error - ${e.message}`))));
+      await Promise.all(lanes.map((l) => withTimeout(runOne(l), 7 * 60000, l.site + " lane").catch((e) => logLine(`${l.site}: stopped waiting - ${e.message}. Comparing with what the other stores found.`))));
+      for (const l of lanes) deployAgentApi({ action: "stop", id: l.job }).catch(() => {});
       if (!stopRequested) {
         const res = await deployAgentApi({ action: "combine", id: lanes[0].job, jobs: lanes.map((l) => l.job) });
         logLine("Comparison:\n" + res.summary);
