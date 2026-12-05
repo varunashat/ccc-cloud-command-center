@@ -517,6 +517,11 @@ def install(handler_cls):
         social_ig.install(handler_cls)
     except Exception:
         logging.warning('social_ig not installed', exc_info=True)
+    try:                                                  # Social Networking > LinkedIn (draft, approve, publish)
+        import linkedin
+        linkedin.install(handler_cls)
+    except Exception:
+        logging.warning('linkedin not installed', exc_info=True)
     try:                                                  # one enterprise look and shell for every page
         import ui_enterprise
         ui_enterprise.install(handler_cls)
