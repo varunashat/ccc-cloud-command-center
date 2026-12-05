@@ -37,7 +37,7 @@ import weather_page
 CLI_CLIENT = '04b07795-8ddb-461a-bbee-02f9e1bf7b46'          # Microsoft Azure CLI (public client, first-party)
 ARM_SCOPE = ['https://management.azure.com/.default']
 AUTHORITY = 'https://login.microsoftonline.com/'
-SESSION_HOURS = 12
+SESSION_HOURS = 24 * 30   # stay signed in for 30 days (cookie is signed, survives restarts)
 _LOCAL = threading.local()
 _FLOWS = {}                       # pending device / code flows by flow id
 _LOCK = threading.Lock()
