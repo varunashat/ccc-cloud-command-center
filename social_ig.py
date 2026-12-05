@@ -697,10 +697,14 @@ def fal_clip(prompt, dest, audio=False, image=None):
     body = {'model': env('CCC_FAL_DEPLOYMENT'), 'prompt': prompt[:900], 'duration': secs, 'resolution': env('CCC_FAL_RESOLUTION') or '1080p',
             'aspect_ratio': '9:16', 'generate_audio': bool(audio)}
     def step(what, *a, **k):
-        try:
-            return _http(*a, **k)
-        except RuntimeError as e:
-            raise RuntimeError('video %s: %s' % (what, e))
+        for attempt in range(6):
+            try:
+                return _http(*a, **k)
+            except RuntimeError as e:
+                if 'HTTP 429' in str(e) and attempt < 5:      # the video model allows only a few requests at once: wait and retry
+                    time.sleep(20 * (attempt + 1))
+                    continue
+                raise RuntimeError('video %s: %s' % (what, e))
     if image:
         body['image_url'] = image
     job = step('submit', 'POST', '%s/%s/%s' % (base, 'image-to-video' if image else 'text-to-video', variant), body, fal_headers(), timeout=120)
