@@ -15,7 +15,13 @@ function observeInFrame(limit) {
   const vh = window.innerHeight, out = [];
   const txt = (s) => (s || '').replace(/\s+/g, ' ').trim();
   let n = 0;
-  for (const e of document.querySelectorAll(sel)) {
+  const all = [];
+  (function collect(root, depth) {
+    for (const e of root.querySelectorAll(sel)) all.push(e);
+    if (depth > 4) return;
+    for (const h of root.querySelectorAll('*')) { if (h.shadowRoot) collect(h.shadowRoot, depth + 1); }
+  })(document, 0);
+  for (const e of all) {
     const r = e.getBoundingClientRect(), st = getComputedStyle(e);
     if (r.width < 2 || r.height < 2 || st.visibility === 'hidden' || st.display === 'none') continue;
     if (e.disabled && e.tagName !== 'SELECT') continue;
@@ -35,7 +41,7 @@ function observeInFrame(limit) {
     out.push(item);
     if (out.length >= limit) break;
   }
-  return { url: location.href, title: document.title, elements: out, text: txt(document.body && document.body.innerText).slice(0, 3500) };
+  return { url: location.href, title: document.title, scroll: Math.round(window.scrollY) + '/' + Math.round(document.documentElement.scrollHeight), elements: out, text: txt(document.body && document.body.innerText).slice(0, 3500) };
 }
 function actInFrame(a) {
   const el = a.l ? document.querySelector('[data-agent-id="' + a.l + '"]') : null;
@@ -69,6 +75,25 @@ function actInFrame(a) {
   }
 }
 
+async function waitLoaded(tabId, ms) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    try { const t = await chrome.tabs.get(tabId); if (t.status === 'complete') return true; } catch (e) { return false; }
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  return false;
+}
+// a link that opens a new tab (target=_blank, popups): the lane follows it so the agent is never left on the old page
+chrome.tabs.onCreated.addListener(async (tab) => {
+  try {
+    if (!tab.openerTabId) return;
+    const all = await chrome.storage.session.get(null);
+    for (const [k, v] of Object.entries(all)) {
+      if ((k === AKEY || k.startsWith(AKEY + ':')) && v && v.tabId === tab.openerTabId) { await chrome.storage.session.set({ [k]: { ...v, tabId: tab.id, map: {} } }); return; }
+    }
+  } catch (e) { /* best effort */ }
+});
+
 async function agentTab(lane) {
   const st = await getA(lane);
   if (!st.tabId) return null;
@@ -91,6 +116,7 @@ async function agentOp(m, sender) {
   if (!tab) throw new Error('The agent tab was closed. Send your request again.');
   if (!hostOk(tab.url)) throw new Error('The agent tab is on a page the agent may not use (' + (new URL(tab.url).hostname || tab.url) + '). Stopped for safety.');
   if (m.op === 'observe') {
+    await waitLoaded(tab.id, 10000);
     let frames = [];
     try { frames = await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, func: observeInFrame, args: [80] }); }
     catch (e) {
@@ -109,12 +135,13 @@ async function agentOp(m, sender) {
   }
   if (m.op === 'act') {
     const a = m.action || {};
-    if (a.do === 'goto') { if (!hostOk(a.url)) return { result: 'refused: host not allowed' }; await chrome.tabs.update(tab.id, { url: a.url }); return { result: 'ok' }; }
+    if (a.do === 'goto') { if (!hostOk(a.url)) return { result: 'refused: host not allowed' }; await chrome.tabs.update(tab.id, { url: a.url }); await waitLoaded(tab.id, 12000); return { result: 'ok' }; }
     if (a.do === 'wait') { await new Promise((r) => setTimeout(r, 1500)); return { result: 'ok' }; }
     const st = await getA(lane);
     const target = a.id ? (st.map || {})[a.id] : { frameId: 0, l: 0 };
     if (a.id && !target) return { result: 'element not found' };
     const res = await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [target.frameId] }, func: actInFrame, args: [{ ...a, l: target.l }] });
+    if (a.do === 'click' || a.do === 'press') { await new Promise((r) => setTimeout(r, 400)); await waitLoaded(tab.id, 8000); }
     return { result: (res[0] && res[0].result) || 'no result' };
   }
   throw new Error('unknown op');
