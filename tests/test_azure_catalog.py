@@ -21,4 +21,6 @@ class T3(unittest.TestCase):
         self.assertIn('Azure Bastion | Azure Bastion | Standard', ac.hints('deploy bastion standard in uae'))
         import browser_agent as ba
         self.assertTrue(ba.host_ok('https://azure.microsoft.com/en-us/pricing/calculator/'))
-        self.assertFalse(ba.host_ok('https://evil.example.com/'))
+        self.assertTrue(ba.host_ok('https://www.amazon.ae/s?k=hair'))
+        for bad in ('http://amazon.ae', 'https://localhost/x', 'https://127.0.0.1/', 'https://192.168.1.5/', 'https://user:pw@amazon.ae/', 'javascript:alert(1)'):
+            self.assertFalse(ba.host_ok(bad), bad)

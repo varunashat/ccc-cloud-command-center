@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Cloud Command Center \u2013 Calculator auto-fill + Browser agent",
-  "version": "2.0.4",
-  "description": "Calculator auto-fill, and lets Cloud Command Center operate your Azure portal tab on your instruction (AI Foundry decides, this extension clicks and types).",
+  "version": "2.1.0",
+  "description": "Calculator auto-fill, and lets Cloud Command Center operate your browser tab on your instruction: any website, such as the Azure portal, GitHub or shopping sites (AI Foundry decides, this extension clicks and types).",
   "permissions": [
     "storage",
     "tabs",
@@ -10,16 +10,7 @@
   ],
   "host_permissions": [
     "https://cloud-command-center.icyhill-ea3b0d83.uaenorth.azurecontainerapps.io/*",
-    "https://azure.microsoft.com/*",
-    "https://portal.azure.com/*",
-    "https://ms.portal.azure.com/*",
-    "https://login.microsoftonline.com/*",
-    "https://*.azure.com/*",
-    "https://*.azure.net/*",
-    "https://*.azureedge.net/*",
-    "https://*.microsoft.com/*",
-    "https://*.msecnd.net/*",
-    "https://*.microsoftonline.com/*"
+    "https://*/*"
   ],
   "background": {
     "service_worker": "background.js"

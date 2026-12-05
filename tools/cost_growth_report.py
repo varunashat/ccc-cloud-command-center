@@ -235,8 +235,11 @@ def list_customers(az, acct, profs, only=None):
             except RuntimeError:
                 pass
     if only:
-        keys = {k.strip().lower() for k in only.split(',') if k.strip()}
-        act = [c for c in out if (c['code'] or '').lower() in keys or c['name'].lower() in keys]
+        def norm(t):
+            return re.sub(r'[^a-z0-9]+', ' ', str(t or '').lower()).strip()
+        keys = [norm(k) for k in only.split(',') if norm(k)]
+        # a typed name matches when every word of it appears in the profile name (any case, any punctuation); a profile number must match exactly
+        act = [c for c in out if any(k == norm(c['code']) or all(w in norm(c['name']) for w in k.split()) for k in keys)]
     else:
         act = [c for c in out if str(c['status']).lower() in ('active', 'enabled', '')]
     noread = [c for c in act if c['read'] is False]

@@ -1,10 +1,8 @@
 // Browser agent executor. The Cloud Command Center page runs the loop (AI Foundry decides on the server);
-// this file only observes and acts on ONE tab, and only while that tab is on an allowed Azure sign-in/portal host.
+// this file only observes and acts on ONE tab (any public https website: Azure portal, GitHub, shops, search ...).
 const AGENT_CCC = 'https://cloud-command-center.icyhill-ea3b0d83.uaenorth.azurecontainerapps.io';
-const AGENT_HOSTS = ['portal.azure.com', 'portal.azure.net', 'ms.portal.azure.com', 'login.microsoftonline.com', 'login.live.com', 'microsoftonline.com',
-  'msauth.net', 'msftauth.net', 'aadcdn.msftauth.net', 'azure.com', 'azure.microsoft.com'];
-const AGENT_HOME = 'https://portal.azure.com/';
-const hostOk = (u) => { try { const x = new URL(u); return x.protocol === 'https:' && AGENT_HOSTS.some((h) => x.hostname === h || x.hostname.endsWith('.' + h)); } catch (e) { return false; } };
+const AGENT_HOME = 'https://www.google.com/';
+const hostOk = (u) => { try { const x = new URL(u); const h = x.hostname; return x.protocol === 'https:' && h.includes('.') && !x.username && !x.password && !/^(localhost|[0-9.]+|\[.*\])$/.test(h) && !/\.(local|internal|localhost)$/.test(h); } catch (e) { return false; } };
 const AKEY = 'agent_state';
 const getA = async () => (await chrome.storage.session.get(AKEY))[AKEY] || {};
 const setA = (v) => chrome.storage.session.set({ [AKEY]: v });
@@ -36,7 +34,7 @@ function observeInFrame(limit) {
     out.push(item);
     if (out.length >= limit) break;
   }
-  return { url: location.href, title: document.title, elements: out, text: txt(document.body && document.body.innerText).slice(0, 600) };
+  return { url: location.href, title: document.title, elements: out, text: txt(document.body && document.body.innerText).slice(0, 3500) };
 }
 function actInFrame(a) {
   const el = a.l ? document.querySelector('[data-agent-id="' + a.l + '"]') : null;
@@ -87,7 +85,7 @@ async function agentOp(m, sender) {
   if (m.op === 'close') { const t = await agentTab(); await setA({}); if (t) chrome.tabs.remove(t.id).catch(() => {}); return { ok: true }; }
   const tab = await agentTab();
   if (!tab) throw new Error('The agent tab was closed. Send your request again.');
-  if (!hostOk(tab.url)) throw new Error('The agent tab left the Azure portal (' + (new URL(tab.url).hostname) + '). Stopped for safety.');
+  if (!hostOk(tab.url)) throw new Error('The agent tab is on a page the agent may not use (' + (new URL(tab.url).hostname || tab.url) + '). Stopped for safety.');
   if (m.op === 'observe') {
     let frames = [];
     try { frames = await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, func: observeInFrame, args: [80] }); }

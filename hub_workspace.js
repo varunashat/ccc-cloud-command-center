@@ -575,13 +575,13 @@
       element("h2", "Deploy with AI Foundry"),
       element(
         "p",
-        "Describe what to deploy in your own words, the way you would tell Claude: virtual machines, containers, App Service, Azure Firewall, networking, storage or a whole environment. In browser mode AI Foundry then does it end to end in your own signed-in Azure portal tab, step by step, and reports back here. You stay in control with Stop. Passwords and MFA are always entered by you.",
+        "Tell it anything in your own words, the way you would tell Claude: deploy Azure resources, open a GitHub repository, find the best product on Amazon or Noon, research something on Google. In browser mode AI Foundry then does it end to end in your own signed-in browser tab, step by step, and reports back here. You stay in control with Stop. Passwords and MFA are always entered by you.",
       ),
     );
     const modeRow = document.createElement("div");
     const modes = {};
     for (const [value, text] of [
-      ["browser", "Deploy through my browser, fully automatic (AI Foundry operates my signed-in Azure portal tab via the CCC extension)"],
+      ["browser", "Work through my browser, fully automatic (any website: Azure portal, GitHub, Amazon, Google ... AI Foundry operates my signed-in tab via the CCC extension)"],
       ["laptop", "Run on my laptop: Azure CLI, PowerShell, Git, GitHub and my selected folders (AI Foundry plans, you approve, then it executes and verifies)"],
       ["cloud", "Plan only (AI Foundry drafts resources, CLI steps and checks; nothing runs)"],
     ]) {
@@ -601,11 +601,13 @@
     const log = document.createElement("div");
     const planBox = document.createElement("div");
     const input = document.createElement("textarea");
-    input.rows = 4;
-    input.style.width = "100%";
+    input.rows = 3;
+    input.style.cssText = "width:100%;box-sizing:border-box;font-size:17px;line-height:1.55;padding:14px 16px;border-radius:16px;min-height:84px;max-height:260px;resize:none;overflow-y:auto;";
+    const grow = () => { input.style.height = "auto"; input.style.height = Math.min(260, Math.max(84, input.scrollHeight + 2)) + "px"; };
+    input.addEventListener("input", grow);
     input.setAttribute("aria-label", "What should be deployed");
     input.placeholder =
-      "e.g. Create a hub VNet in UAE North with Azure Firewall Premium, two Windows Server 2022 VMs in a spoke, and a Log Analytics workspace. Open my Azure portal and set it up.";
+      "e.g. Create a hub VNet in UAE North with Azure Firewall Premium and two Windows Server 2022 VMs.  Or: Open Amazon.ae and find the best hair fall solution.  Or: Open my GitHub repository and list the open pull requests.";
     const consent = document.createElement("input");
     consent.type = "checkbox";
     const consentLabel = document.createElement("label");
@@ -615,7 +617,7 @@
     );
     let current = null;
     const chatTitle = (c) => c.title + " · " + c.mode;
-    log.style.cssText = "max-height:60vh;overflow-y:auto;border:1px solid #293950;border-radius:12px;padding:12px;margin:12px 0;display:flex;flex-direction:column;gap:10px";
+    log.style.cssText = "height:clamp(360px,calc(100vh - 420px),900px);overflow-y:auto;border:1px solid #293950;border-radius:14px;padding:18px 20px;margin:12px 0;display:flex;flex-direction:column;gap:14px;font-size:17px;line-height:1.65;scroll-behavior:smooth";
     let stick = true;
     log.addEventListener("scroll", () => {
       stick = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
@@ -625,8 +627,8 @@
     }
     function addBubble(role, text) {
       const bubble = document.createElement("div");
-      bubble.style.cssText = "white-space:pre-wrap;overflow-wrap:anywhere;padding:10px 14px;border-radius:14px;max-width:88%;" +
-        (role === "user" ? "align-self:flex-end;background:#1e4f8f;" : "align-self:flex-start;background:#1a2740;");
+      bubble.style.cssText = "white-space:pre-wrap;overflow-wrap:anywhere;padding:12px 18px;border-radius:18px;max-width:86%;font-size:17px;line-height:1.65;" +
+        (role === "user" ? "align-self:flex-end;background:#1e4f8f;color:#fff;" : "align-self:flex-start;background:#17233a;border:1px solid #243752;");
       bubble.textContent = text;
       log.append(bubble);
       scrollDown();
@@ -957,17 +959,17 @@
       agentJob = null;
       jobReady = false;
       const ping = await ext("ping", {}, 4000);
-      if (!ping || !ping.ok || parseInt(ping.version, 10) < 2)
-        throw new Error("Update the CCC browser extension to v2.0 first (see extension/README in the repo).");
+      if (!ping || !ping.ok || (parseInt(ping.version, 10) < 2 || (parseInt(ping.version, 10) === 2 && parseInt(String(ping.version).split(".")[1], 10) < 1)))
+        throw new Error("Update the CCC browser extension to v2.1 first (see extension/README in the repo).");
       agentJob = crypto.randomUUID();
       await deployAgentApi({ action: "start", id: agentJob, task, consent: true, context: startContext || threadContext(), images: startImages.splice(0) });
       startContext = "";
       jobReady = true;
       flushQueue();
       stopButton.hidden = false;
-      logLine("Started. Opening the Azure portal in your browser...");
+      logLine("Started. Opening your browser...");
       try {
-        await ext("open");
+        await ext("open", { url: /azure|portal|subscription|vnet|resource group|virtual machine|firewall|app service|entra|aks|storage account/i.test(task) ? "https://portal.azure.com/" : "https://www.google.com/" });
         await new Promise((r) => setTimeout(r, 5000));
         let results = [];
         for (let step = 1; step <= 250 && !stopRequested; step++) {
@@ -1259,6 +1261,7 @@
       userSays(text + (imgs.length ? "\n[" + imgs.length + " picture" + (imgs.length > 1 ? "s" : "") + " attached]" : ""));
       if (modes.laptop.checked || modes.browser.checked) {
         input.value = "";
+        grow();
         status.textContent = "";
         if (runPromise && !stopRequested && (await sayToRun(text, imgs))) return;
         if (runPromise) await runPromise;
@@ -1275,6 +1278,7 @@
       status.textContent = "AI Foundry is planning...";
       const conv = await deployApi({ action: "message", id: current.id, message: text, consent: true, images: imgs });
       input.value = "";
+      grow();
       status.textContent = "";
       paint(conv);
       await refreshHistory();

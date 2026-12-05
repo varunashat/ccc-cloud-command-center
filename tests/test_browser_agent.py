@@ -30,7 +30,7 @@ class BrowserAgentTest(unittest.TestCase):
         self.start()
         out = ba.dispatch('a@x', {'action': 'step', 'id': self.id, 'observation': OBS}, self.chat({
             'thought': 't', 'actions': [{'do': 'type', 'id': 1, 'text': 'vm1'}, {'do': 'type', 'id': 2, 'text': 'hunter2'},
-                                        {'do': 'goto', 'url': 'https://evil.example.com/x'}, {'do': 'click', 'id': 99}]}))
+                                        {'do': 'goto', 'url': 'http://10.0.0.1/x'}, {'do': 'click', 'id': 99}]}))
         self.assertEqual([a['do'] for a in out['actions']], ['type'])
         self.assertEqual(out['actions'][0]['text'], 'vm1')
         self.assertEqual(len(out['log'][-1]['notes']), 3)

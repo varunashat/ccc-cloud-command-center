@@ -895,7 +895,7 @@ svg text{fill:#94a3b8;font:11px 'Segoe UI',sans-serif}svg .tt{fill:#e2e8f0}
 <div id="prog" class="card" style="display:none"><h3 id="ptitle">Running…</h3><div class="bar"><div id="pbar" style="width:0"></div></div><p class="muted" id="pnote"></p><div id="log"></div></div>
 <div id="none" class="card" style="display:none"><h3>No report for this month yet</h3><p class="muted">Press <b>Run for all customers</b>. About 40 billing profiles take roughly 30–90 minutes because Azure limits cost queries; you can close this page, the run continues on Azure.</p></div>
 <div id="res" style="display:none"><div class="kpis" id="kpis"></div>
-<div class="card"><div class="ctl"><h3 style="margin:0" id="rtitle"></h3><span style="flex:1"></span><button class="sec" id="sumdl">⬇ All-customer summary</button><button class="sec" id="zipdl">⬇ Every customer (zip)</button></div>
+<div class="card"><div class="ctl"><h3 style="margin:0" id="rtitle"></h3><span style="flex:1"></span><input id="find" placeholder="Search customer or profile…" autocomplete="off" size="26"><button class="sec" id="sumdl">⬇ All-customer summary</button><button class="sec" id="zipdl">⬇ Every customer (zip)</button></div>
 <div class="tw"><table id="tbl"><thead></thead><tbody></tbody></table></div><p class="muted" id="foot"></p></div></div>
 </div><div class="dash" id="dash" style="display:none"><div id="dbody"></div></div>
 <div class="bot"><div class="bp" id="bp"><header><b>🤖 Ask about this report</b><button class="sec" id="bclr" title="New conversation">New</button><button class="sec" id="bx">✕</button></header>
@@ -913,7 +913,7 @@ async function load(m){var r=await J('/ai/incremental/summary?month='+encodeURIC
  $('#kpis').innerHTML=[['Customers with cost',ok.length+' of '+s.customers.length],['Baseline ('+s.base.map(ML).join(', ')+')',f0(B)],[ML(s.month),f0(R)],['Incremental',(R-B>=0?'+':'')+f0(R-B)+' ('+pc(B?(R-B)/B:null)+')',R-B>0?'up':(R-B<0?'dn':'')],['One-off charges (excluded)',f0(O)]].map(function(k){return '<div class="k"><small>'+esc(k[0])+'</small><b'+(k[2]?' class="'+k[2]+'"':'')+'>'+esc(k[1])+'</b></div>'}).join('');
  $('#rtitle').textContent=ML(s.month)+' vs '+s.base.map(ML).join(' / ')+' average · read '+s.pulled;
  $('#tbl tHead').innerHTML='<tr><th>Customer</th><th>Profile</th><th>Baseline</th><th>'+ML(s.month)+'</th><th>Incremental</th><th>%</th><th style="text-align:left">Main drivers</th><th></th></tr>';
- var rows=s.customers.slice().sort(function(a,b){return (b.incr==null?-1e18:b.incr)-(a.incr==null?-1e18:a.incr)});
+ var q=($('#find')&&$('#find').value||'').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);var rows=s.customers.filter(function(c){var h=(String(c.name)+' '+String(c.code)).toLowerCase();return q.every(function(w){return h.indexOf(w)>=0})}).sort(function(a,b){return (b.incr==null?-1e18:b.incr)-(a.incr==null?-1e18:a.incr)});
  $('#tbl tBody').innerHTML=rows.map(function(c){if(c.status!='ok')return '<tr><td>'+esc(c.name)+'</td><td>'+esc(c.code)+'</td><td colspan="5" class="w">'+esc(c.status_text||c.status)+'</td><td></td></tr>';
   var d=(c.top_subs||[]).slice(0,2).map(function(x){return esc(x.name)+' '+(x.incr>=0?'+':'')+f0(x.incr)}).concat((c.top_svcs||[]).slice(0,1).map(function(x){return 'service '+esc(x.name)+' '+(x.incr>=0?'+':'')+f0(x.incr)})).join(' · ');
   return '<tr><td><span class="cn" data-code="'+esc(c.code)+'" title="Open the dashboard">'+esc(c.name)+'</span></td><td>'+esc(c.code)+'</td><td>'+f0(c.baseline)+'</td><td>'+f0(c.report)+'</td><td class="'+(c.incr>0?'up':(c.incr<0?'dn':''))+'">'+(c.incr>=0?'+':'')+f0(c.incr)+'</td><td class="'+(c.incr>0?'up':(c.incr<0?'dn':''))+'">'+pc(c.pct)+'</td><td class="w">'+d+(c.usage_only?'':' · <i>one-off included</i>')+'</td><td><a href="/ai/incremental/file?month='+encodeURIComponent(s.month)+'&name='+encodeURIComponent(c.file)+'">⬇ Excel</a></td></tr>'}).join('');
@@ -930,6 +930,7 @@ async function state(){var r=await J('/ai/incremental/status'),s=r.j||{};var p=$
  if(CUR!==$('#month').value||(s.status=='done'&&!s.running&&CUR!=='done:'+s.finished)){CUR=s.status=='done'?'done:'+s.finished:$('#month').value;load($('#month').value)}
  setTimeout(state,s.running?4000:30000)}
 $('#month').onchange=function(){CUR=null;load($('#month').value)};
+$('#find').oninput=function(){load($('#month').value)};
 $('#run').onclick=async function(){$('#run').disabled=true;var r=await J('/ai/incremental/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({month:$('#month').value,baseline:+$('#nb').value,only:$('#only').value,refresh:$('#refresh').checked,exclude_one_off:$('#ex').checked})});
  if(r.s!==200)alert((r.j&&r.j.message)||'Could not start');state()};
 var PAL=['#22d3ee','#818cf8','#f472b6','#fbbf24','#34d399','#fb923c','#a78bfa','#60a5fa','#94a3b8'];
