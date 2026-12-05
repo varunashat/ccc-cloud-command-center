@@ -46,7 +46,7 @@ def state(host=''):
         if p.get('image'):
             p['image_url'] = '/linkedin/api/media/' + p['image']
     return {'vault': bool(S.vault_url()), 'app_saved': bool(c.get('client_id')), 'connected': bool(c.get('token')), 'name': c.get('name', ''),
-            'expires': c.get('expires', ''), 'redirect': redirect_uri(host) if host else '', 'posts': rows[::-1][:40], 'ai': S._ai_ok(),
+            'expires': c.get('expires', ''), 'redirect': redirect_uri(host) if host else '', 'posts': rows[::-1][:40], 'log': S._load('linkedin_log.json', [])[::-1][:40], 'ai': S._ai_ok(),
             'image_ready': S.image_ready()}
 
 
@@ -111,26 +111,54 @@ def _trends(topic):
         return ''
 
 
+def _log(kind, pid='', error=''):
+    with LOCK:
+        rows = S._load('linkedin_log.json', [])
+        rows.append({'t': S.iso(S.now()), 'kind': kind, 'post': pid, 'error': str(error)[:200]})
+        S._save('linkedin_log.json', rows[-200:])
+
+
 def draft(body):
     topic = str(body.get('topic') or '').strip()[:500]
-    if not topic:
-        raise ValueError('Type a topic, for example: agentic AI on Azure.')
+    photo = body.get('photo')
+    if not topic and not photo:
+        raise ValueError('Type what the post is about, or upload a photo, or both.')
     import ai_assist
-    trend = _trends(topic)
-    answer, _ = ai_assist.chat([{'role': 'system', 'content': SYSTEM}, {'role': 'user', 'content': 'Topic: %s\n\nTrend notes (may be empty):\n%s' % (topic, trend or '(none)')}], 900)
+    image_name, image_url = '', None
+    pid = uuid.uuid4().hex[:12]
+    if photo:
+        mime, raw = S._decode(photo)
+        if mime in ('image/heic', 'image/heif', 'image/heic-sequence', 'image/heif-sequence') or (mime == 'application/octet-stream' and raw[4:8] == b'ftyp'):
+            raw = S.heic_to_jpeg(raw)
+        elif mime == 'image/png':
+            raw = S.to_jpeg(raw)
+        elif mime != 'image/jpeg':
+            raise ValueError('Upload a JPEG, PNG or HEIC photo.')
+        if len(raw) > 8_000_000:
+            raise ValueError('Keep the photo under 8 MB.')
+        image_name = 'li-' + pid + '.jpg'
+        (S.root() / 'media' / image_name).write_bytes(raw)
+        import base64
+        image_url = 'data:image/jpeg;base64,' + base64.b64encode(raw).decode()
+    trend = _trends(topic) if topic else ''
+    text = 'Topic: %s\n\nTrend notes (may be empty):\n%s' % (topic or '(describe what the attached photo shows)', trend or '(none)')
+    content = [{'type': 'text', 'text': text}] + ([{'type': 'image_url', 'image_url': {'url': image_url}}] if image_url else [])
+    answer, _ = ai_assist.chat([{'role': 'system', 'content': SYSTEM}, {'role': 'user', 'content': content if image_url else text}], 900)
     m = re.search(r'\{.*\}', answer or '', re.S)
     if not m:
         raise ValueError('The AI answer was not in the expected format. Try again.')
     d = json.loads(m.group(0))
-    post = {'id': uuid.uuid4().hex[:12], 'created': S.iso(S.now()), 'topic': topic, 'text': S.clean(str(d.get('post') or ''))[:2900], 'image': '',
-            'status': 'draft', 'error': '', 'trend_used': bool(trend), 'li_id': ''}
+    post = {'id': pid, 'created': S.iso(S.now()), 'topic': topic or 'photo post', 'text': S.clean(str(d.get('post') or ''))[:2900], 'image': image_name,
+            'status': 'draft', 'error': '', 'trend_used': bool(trend), 'li_id': '', 'own_photo': bool(photo)}
     with LOCK:
         rows = S._load('linkedin_posts.json', [])
         rows.append(post)
         S._save('linkedin_posts.json', rows)
-    if body.get('picture') and S.image_ready():
+    _log('draft', pid)
+    if body.get('picture') and not photo and S.image_ready():
         threading.Thread(target=_picture, args=(post['id'], str(d.get('image_prompt') or topic)), daemon=True).start()
         post['status'] = 'picture'
+        _patch(pid, status='picture')
     return post
 
 
@@ -212,6 +240,7 @@ def publish(pid):
         _li('PUT', v['uploadUrl'], raw=(S.root() / 'media' / p['image']).read_bytes(), ctype='image/jpeg')
         body['content'] = {'media': {'id': v['image'], 'altText': p['topic'][:120]}}
     _, headers = _li('POST', 'https://api.linkedin.com/rest/posts', body)
+    _log('published', pid)
     _patch(pid, status='published', li_id=headers.get('x-restli-id', ''), published=S.iso(S.now()), error='')
     return {'ok': True}
 
@@ -263,7 +292,7 @@ def install(handler_cls):
             return self.send(401, {'error': 'Sign in first.'})
         try:
             size = int(self.headers.get('Content-Length', '0') or 0)
-            body = json.loads(self.rfile.read(size) or b'{}') if 0 < size < 200000 else {}
+            body = json.loads(self.rfile.read(size) or b'{}') if 0 < size < 12_000_000 else {}
             act = path.rsplit('/', 1)[1]
             host = self.headers.get('Host', '')
             if act == 'app':
