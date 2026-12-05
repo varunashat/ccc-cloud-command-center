@@ -32,7 +32,7 @@ button{background:var(--a);color:#fff;border:1px solid var(--a);border-radius:9p
 </div></div>
 <div class="card"><h2>2. Studio</h2>
 <label>What should the post be?</label><textarea id="ins" placeholder="Make something trending in AI. Or describe the picture you are uploading."></textarea>
-<div class="row"><div><label>Upload photo or video (JPEG, PNG, MP4, MOV)</label><input id="file" type="file" accept="image/jpeg,image/png,video/mp4,video/quicktime"></div></div>
+<div class="row"><div><label>Upload photo or video (JPEG, PNG, HEIC, MP4, MOV)</label><input id="file" type="file" accept="image/jpeg,image/png,image/heic,image/heif,.heic,.heif,video/mp4,video/quicktime"></div></div>
 <label><input type="checkbox" id="pvid"> Make an AI video from the uploaded photo (keeps that face; each clip starts from your photo)</label>
 <label><input type="checkbox" id="consent"> The person in the photo is me, or an adult who agreed to this</label>
 <label><input type="checkbox" id="vid"> Make an AI vertical video (real action clips from the Azure AI Foundry video model, optional voice-over; length from Settings; billed to Azure)</label>
@@ -90,7 +90,7 @@ $('#conn').onclick=async()=>{$('#cerr').textContent='';try{const r=await api('co
 $('#disc').onclick=async()=>{if(confirm('Remove the stored Instagram credentials from Key Vault?')){try{await api('disconnect',{});await load()}catch(e){$('#cerr').textContent=e.message}}};
 $('#save').onclick=async()=>{$('#serr').textContent='';try{await api('settings',{mode:$('#mode').value,window:$('#win').value,timezone:$('#tz').value,max_per_day:+$('#mpd').value,video_seconds:+$('#vsec').value,voiceover:$('#vo').value==='1',voice:$('#voice').value,daily_video_cap:+$('#cap').value});if($('#mode').value==='auto')alert('Autopilot is ON: new drafts are approved automatically and posted without asking.');await load()}catch(e){$('#serr').textContent=e.message}};
 $('#go').onclick=async()=>{$('#gerr').textContent='';$('#go').disabled=true;$('#busy').textContent='Working...';try{const f=$('#file').files[0];
- if(f){const data=await new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result);r.onerror=rej;r.readAsDataURL(f)});await api('upload',{data:data,instruction:$('#ins').value,video:$('#pvid').checked,consent:$('#consent').checked});$('#file').value=''}
+ if(f){const data=await new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(/\.hei[cf]$/i.test(f.name)?'data:image/heic;base64,'+String(r.result).split(',')[1]:r.result);r.onerror=rej;r.readAsDataURL(f)});await api('upload',{data:data,instruction:$('#ins').value,video:$('#pvid').checked,consent:$('#consent').checked});$('#file').value=''}
  else await api('studio',{instruction:$('#ins').value,video:$('#vid').checked,picture:$('#pic').checked});
  $('#ins').value='';await load()}catch(e){$('#gerr').textContent=e.message}$('#go').disabled=false;$('#busy').textContent=''};
 load().catch(e=>{$('#gerr').textContent=e.message});

@@ -332,8 +332,35 @@ def to_jpeg(raw):
         return dst.read_bytes()
 
 
+HEIC_BRANDS = (b'heic', b'heix', b'hevc', b'hevx', b'heim', b'heis', b'mif1', b'msf1')
+
+
+def heic_to_jpeg(raw):
+    """iPhone photos (HEIC/HEIF) become a normal upright JPEG at upload, so everything after this sees JPEG."""
+    try:
+        import io
+        import pillow_heif
+        from PIL import Image, ImageOps
+    except ImportError:
+        raise ValueError('HEIC support is not installed in this app yet. Upload a JPEG or PNG.')
+    pillow_heif.register_heif_opener()
+    try:
+        im = ImageOps.exif_transpose(Image.open(io.BytesIO(raw))).convert('RGB')
+    except Exception:
+        raise ValueError('That HEIC photo could not be read. Try exporting it as JPEG.')
+    if max(im.size) > 4096:
+        im.thumbnail((4096, 4096))
+    buf = io.BytesIO()
+    im.save(buf, 'JPEG', quality=92)
+    return buf.getvalue()
+
+
 def add_media(user, body):
     mime, raw = _decode(body.get('data'))
+    if mime in ('image/heic', 'image/heif', 'image/heic-sequence', 'image/heif-sequence') or (mime == 'application/octet-stream' and raw[4:8] == b'ftyp' and raw[8:12] in HEIC_BRANDS):
+        if raw[4:8] != b'ftyp' or raw[8:12] not in HEIC_BRANDS:
+            raise ValueError('That file is not a valid HEIC photo.')
+        raw, mime = heic_to_jpeg(raw), 'image/jpeg'
     if mime in IMG_EXT:
         ext, kind = IMG_EXT[mime], 'image'
         if not (raw[:3] == b'\xff\xd8\xff' or raw[:8] == b'\x89PNG\r\n\x1a\n'):
@@ -343,7 +370,7 @@ def add_media(user, body):
         if raw[4:8] != b'ftyp':
             raise ValueError('That file is not a valid MP4 or MOV video.')
     else:
-        raise ValueError('Only JPEG, PNG, MP4 and MOV are supported.')
+        raise ValueError('Only JPEG, PNG, HEIC, MP4 and MOV are supported.')
     if len(raw) > 45_000_000:
         raise ValueError('Keep each file under 45 MB.')
     pid = uuid.uuid4().hex[:12]
