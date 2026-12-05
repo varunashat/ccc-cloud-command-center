@@ -447,6 +447,8 @@ def image_ready():
 
 
 def video_provider():
+    if env('CCC_FAL_DEPLOYMENT') and env('CCC_FAL_ENDPOINT'):
+        return 'fal'
     if env('CCC_SORA_DEPLOYMENT'):
         return 'sora'
     return 'azure-images' if image_ready() else ''
@@ -654,6 +656,99 @@ def azure_video(pid):
     return out, cost
 
 
+# ------------------------------------------------------------------ real text-to-video (fal models hosted in Azure AI Foundry)
+FAL_SCENES_SYSTEM = ('Split the idea into %d consecutive shots for a vertical social video. Return ONLY a JSON object {"scenes": [%d strings]}. '
+                     'Each shot is one text-to-video prompt, 40 words max, describing the subject, setting and clear ACTION and camera movement '
+                     '(running, jumping, turning, walking), same character look, colour palette and style in every shot, the story moving forward in time. '
+                     'No real people, no logos, no on-screen text, no copyrighted characters.')
+
+
+def fal_headers():
+    key = env('CCC_FAL_API_KEY')
+    if key:
+        return {'api-key': key}
+    return {'Authorization': 'Bearer ' + _mi_token('https://cognitiveservices.azure.com/.default')}
+
+
+def fal_clip(prompt, dest, audio=False):
+    """One real generated clip: submit, poll, download. Returns seconds generated."""
+    ep = env('CCC_FAL_ENDPOINT').rstrip('/')
+    import ai_assist
+    ai_assist._check_endpoint(ep)
+    variant = env('CCC_FAL_VARIANT') or 'fast'
+    base = ep + '/providers/falai/v1/lightricks/ltx-2.5'
+    secs = int(env('CCC_FAL_CLIP_SECONDS') or 6)
+    body = {'model': env('CCC_FAL_DEPLOYMENT'), 'prompt': prompt[:900], 'duration': secs, 'resolution': env('CCC_FAL_RESOLUTION') or '1080p',
+            'aspect_ratio': '9:16', 'generate_audio': bool(audio)}
+    job = _http('POST', '%s/text-to-video/%s' % (base, variant), body, fal_headers(), timeout=120)
+    rid = job.get('request_id') or job.get('id')
+    if not rid:
+        raise RuntimeError('The video model returned no request id.')
+    for _ in range(120):
+        st = _http('GET', '%s/requests/%s/status' % (base, urllib.parse.quote(rid)), headers=fal_headers(), timeout=60)
+        status = str(st.get('status', '')).upper()
+        if status == 'COMPLETED':
+            break
+        if status in ('FAILED', 'ERROR', 'CANCELLED'):
+            raise RuntimeError('The video model failed the clip (%s).' % status)
+        time.sleep(5)
+    else:
+        raise RuntimeError('The video model took too long.')
+    res = _http('GET', '%s/requests/%s' % (base, urllib.parse.quote(rid)), headers=fal_headers(), timeout=60)
+    url = ((res.get('video') or {}).get('url')) or ((res.get('data') or {}).get('video') or {}).get('url') or res.get('video_url')
+    if not url:
+        raise RuntimeError('The video model returned no video.')
+    u = urllib.parse.urlparse(url)
+    if u.scheme != 'https':
+        raise RuntimeError('Unexpected video link.')
+    dest.write_bytes(_http('GET', url, timeout=300, raw=True))
+    return secs
+
+
+def fal_video(pid):
+    """Real action video: one generated clip per shot, joined, plus an optional Azure voice-over. No stills, no labels."""
+    post = _find(posts(), pid)
+    prompt = post['video_prompt'] or post['idea']
+    st = settings()
+    m = root() / 'media'
+    want = max(6, min(120, int(post.get('seconds') or st.get('video_seconds') or 18)))
+    voice = None
+    if st.get('voiceover', True) and env('CCC_TTS_DEPLOYMENT'):
+        try:
+            voice = tts(make_script(post, want), m / (pid + '_voice.mp3'))
+        except Exception as e:
+            logging.warning('voice-over failed', exc_info=True)
+            log('voice-failed', pid, error=e)
+    secs = int(env('CCC_FAL_CLIP_SECONDS') or 6)
+    n = max(1, min(20, int(-(-want // secs))))
+    import ai_assist
+    global SCENES_SYSTEM
+    old, SCENES_SYSTEM = SCENES_SYSTEM, FAL_SCENES_SYSTEM
+    try:
+        scenes = make_scenes(prompt, n)
+    finally:
+        SCENES_SYSTEM = old
+    per = float(env('CCC_FAL_USD_PER_SEC') or 0.12)
+    clips, cost = [], 0.0
+    for i, sc in enumerate(scenes):
+        _patch(pid, error='', progress='clip %d of %d' % (i + 1, len(scenes)))
+        clip = m / ('%s_c%d.mp4' % (pid, i))
+        got = fal_clip(sc, clip)
+        clips.append(clip)
+        cost += got * per
+        log('video-scene', pid, cost=got * per)
+    silent = m / (pid + '_silent.mp4')
+    out = m / (pid + '.mp4')
+    join_clips(clips, silent if voice else out, seg=secs)
+    if voice:
+        add_audio(silent, voice, out)
+    for f in list(m.glob(pid + '_c*')) + list(m.glob(pid + '_voice*')) + [silent]:
+        f.unlink(missing_ok=True)
+    log('video', pid)
+    _patch(pid, progress='')
+    return out, cost
+
+
 def slideshow(image_path, out, seconds=8):
     """Free fallback: slow zoom over a photo, vertical 1080x1920, no model needed."""
     if not ffmpeg_bin():
@@ -695,8 +790,8 @@ def generate_video(pid):
         if spent_today_clips() + 1 > int(s['daily_video_cap']):
             raise ValueError('Daily video limit reached (%s videos). Raise it in Settings if intended.' % s['daily_video_cap'])
         prompt = _find(posts(), pid)['video_prompt'] or _find(posts(), pid)['idea']
-        if video_provider() == 'azure-images':
-            out, cost = azure_video(pid)
+        if video_provider() in ('azure-images', 'fal'):
+            out, cost = (fal_video if video_provider() == 'fal' else azure_video)(pid)
             _patch(pid, media=[out.name], status='draft', cost_usd=round(cost, 2), error='')
             if settings()['mode'] == 'auto':
                 approve(pid)
