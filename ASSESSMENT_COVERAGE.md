@@ -11,6 +11,8 @@ This matrix tracks evidence collected by the application, not certification or v
 | Modern Workspace | Purview sensitivity labels, classification usage, DLP and audit | Not assessed | Verify workload roles, licensing, evidence retention and supported exports. Do not collect document contents. |
 | Modern Workspace | Microsoft 365 licensing and usage | Not assessed | Compare licensed capabilities, assignment and observed usage; separate missing data from no activity. |
 | Azure infrastructure | Azure Backup: Recovery Services vaults, Backup vaults, protected items and backup instances | Implemented in the Azure Infrastructure assessment using Azure Resource Graph | Counts are scoped to visible records. Validate workload mapping, job health, restore evidence, RPO/RTO and Azure Site Recovery separately. |
+| Azure security | Storage accounts: HTTPS-only, minimum TLS, anonymous blob eligibility, Shared Key, public network and firewall defaults | Implemented in the Azure Security assessment from projected Resource Graph fields | No data-plane testing; anonymous eligibility does not prove a container is public. Missing fields are not reported, never assumed. |
+| Azure security | Key Vault: purge protection, soft delete and retention, data-plane authorization mode, public network and firewall defaults | Implemented in the Azure Security assessment from projected Resource Graph fields | Secret/key contents, expiry, role assignments, effective reachability and restore behavior are not assessed. |
 | Azure access | Subscription RBAC assignments and role names | Implemented in Assessment Hub → Subscription Access using Azure Resource Manager | Direct and visible inherited assignments; directory object IDs (not names), no nested group expansion, resource-level/PIM/deny/effective-access assessment. |
 | Azure WAF | Front Door and Application Gateway policy inventory, observed state/mode and association evidence | Implemented in independent, read-only Azure Resource Graph workflow | Confirm effective per-route, per-domain, per-listener or per-path policy. Association evidence alone is not proof of request inspection. |
 | Azure WAF | Subscription Access appendix | Implemented for new WAF runs with the same authorized scope, separate evidence status, and a dedicated CSV; combined JSON also includes the appendix. | Object IDs and role/scope metadata, not effective access; earlier saved runs require a rerun. Appendix rows are not sent to assessment chat. |
@@ -23,10 +25,14 @@ This matrix tracks evidence collected by the application, not certification or v
 
 Microsoft references: [Zero Trust assessment overview](https://learn.microsoft.com/en-us/security/zero-trust/assessment/overview), [Entra role limitations](https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/permissions-reference#global-reader), [Azure WAF security guidance](https://learn.microsoft.com/en-us/azure/web-application-firewall/secure-web-application-firewall), [Front Door WAF logging](https://learn.microsoft.com/en-us/azure/web-application-firewall/afds/waf-front-door-monitor).
 
-Next step: confirm diagnostic configuration against one authorized test subscription, then validate log ingestion separately. For Modern Workspace, use the [live access checklist](MODERN_WORKSPACE_LIVE_ACCESS.md) to validate permissions with one identified, customer-approved tenant before connecting Graph.
+The deployed WAF report already includes overlapping Storage and Key Vault properties. These review-branch checks add that evidence to the separate Azure Security assessment and explicitly mark unreported fields.
+
+Next Azure step: validate configuration against one authorized test subscription, then verify log ingestion separately. Modern Workspace is paused.
 
 The [Modern Workspace security control catalog](MODERN_WORKSPACE_SECURITY_CATALOG.md) is the detailed implementation and evidence baseline for the Microsoft 365 side of future batches.
 
 [Azure Backup Resource Graph inventory and permissions](https://learn.microsoft.com/en-us/azure/backup/query-backups-using-azure-resource-graph).
 
 [Azure RBAC assignment listing and required permissions](https://learn.microsoft.com/en-us/rest/api/authorization/role-assignments/list-for-subscription).
+
+[Azure Storage account properties](https://learn.microsoft.com/en-us/azure/templates/microsoft.storage/storageaccounts) · [Azure Key Vault properties](https://learn.microsoft.com/en-us/azure/templates/microsoft.keyvault/2026-05-15/vaults).

@@ -14,6 +14,7 @@ from discovery import azure_discovery as azure
 from supervisor import save, read
 import waf_assessment
 import subscription_access
+import azure_data_posture
 
 ROOT = Path(os.environ.get('CCC_STATE', '/state')) / 'assessment-hub-v1'
 WORKFLOWS = ('infrastructure', 'security', 'cost', 'modernization', 'waf', 'subscription-access')
@@ -220,6 +221,10 @@ def collect(workflow, selected, call):
                          'Availability and dependency checks require workload objectives and application dependencies.'])
         elif workflow == 'security':
             gaps.append('Configured rules describe possible traffic paths. Observed traffic requires flow or firewall logs.')
+            posture, posture_sources, posture_gaps = azure_data_posture.collect(selected, call)
+            rows.extend(posture)
+            sources.extend(posture_sources)
+            gaps.extend(posture_gaps)
             try:
                 defender = azure.rg_query(call, subs, "SecurityResources | where type =~ 'microsoft.security/assessments' | project id,subscriptionId,displayName=properties.displayName,status=properties.status.code", tenant)
                 findings.append({'title': 'Defender assessments', 'evidence': defender})
@@ -228,7 +233,7 @@ def collect(workflow, selected, call):
         else:
             gaps.append('Application runtime, installed software, inbound dependencies, data persistence and licensing need discovery before container or PaaS readiness can be determined.')
     if workflow != 'subscription-access':
-        status = 'partial' if any(s['status'] == 'unavailable' for s in sources) else ('available' if rows else 'empty')
+        status = 'partial' if any(s['status'] in ('unavailable', 'partial') for s in sources) else ('available' if rows else 'empty')
     if workflow == 'waf':
         status = 'unavailable' if sources[0]['status'] == 'unavailable' else 'partial'
     return {'workflow': workflow, 'captured_at': now(), 'scope': selected, 'status': status,

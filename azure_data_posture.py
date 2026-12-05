@@ -1,0 +1,94 @@
+"""Read-only Storage and Key Vault account configuration from Azure Resource Graph."""
+
+from discovery import azure_discovery as azure
+
+STORAGE = 'microsoft.storage/storageaccounts'
+VAULT = 'microsoft.keyvault/vaults'
+SPECS = {
+    STORAGE: {
+        'secureTransfer': ('supportsHttpsTrafficOnly', {True: 'configured', False: 'review'}),
+        'minimumTls': ('minimumTlsVersion', {'TLS1_0': 'review', 'TLS1_1': 'review',
+                                             'TLS1_2': 'configured', 'TLS1_3': 'configured'}),
+        'anonymousBlobAccessAllowed': ('allowBlobPublicAccess', {True: 'review', False: 'configured'}),
+        'sharedKeyAccessAllowed': ('allowSharedKeyAccess', {True: 'review', False: 'configured'}),
+        'publicNetworkAccess': ('publicNetworkAccess', {'Disabled': 'configured', 'Enabled': 'review',
+                                                         'SecuredByPerimeter': 'review'}),
+        'firewallDefaultAction': ('networkAcls.defaultAction', {'Deny': 'configured', 'Allow': 'review'}),
+    },
+    VAULT: {
+        'purgeProtection': ('enablePurgeProtection', {True: 'configured', False: 'review'}),
+        'softDelete': ('enableSoftDelete', {True: 'configured', False: 'review'}),
+        'azureRbacDataPlane': ('enableRbacAuthorization', {True: 'configured', False: 'review'}),
+        'publicNetworkAccess': ('publicNetworkAccess', {'Disabled': 'configured', 'Enabled': 'review',
+                                                         'SecuredByPerimeter': 'review'}),
+        'firewallDefaultAction': ('networkAcls.defaultAction', {'Deny': 'configured', 'Allow': 'review'}),
+    },
+}
+
+
+def query(kind):
+    fields = [f'{label}=properties.{prop}' for label, (prop, _) in SPECS[kind].items()]
+    if kind == VAULT:
+        fields.append('softDeleteRetentionDays=properties.softDeleteRetentionInDays')
+    return f"Resources | where type =~ '{kind}' | project id,name,type,subscriptionId,location," + ','.join(fields)
+
+
+def collect(selected, call):
+    rows, sources, gaps = [], [], []
+    subs, tenant = selected['subscriptions'], selected['tenant']
+    for kind, label in ((STORAGE, 'Azure Storage'), (VAULT, 'Azure Key Vault')):
+        try:
+            evidence = azure.rg_query(call, subs, query(kind), tenant)
+        except ValueError:
+            sources.append({'source': label + ' configuration', 'status': 'unavailable'})
+            gaps.append(label + ' configuration is unavailable in the selected scope.')
+            continue
+        observed = {}
+        omitted = 0
+        for item in evidence:
+            if not isinstance(item, dict):
+                omitted += 1
+                continue
+            record = str(item.get('id') or '')
+            parts = record.lower().split('/')
+            sub = str(item.get('subscriptionId') or '').lower()
+            if (str(item.get('type') or '').lower() != kind or sub not in subs
+                    or len(parts) != 9 or parts[:3] != ['', 'subscriptions', sub]
+                    or parts[3] != 'resourcegroups' or not parts[4] or parts[5] != 'providers'
+                    or '/'.join(parts[6:8]) != kind or not parts[8]):
+                omitted += 1
+                continue
+            if record.lower() in observed:
+                # Conflicting inventory should not count twice or become a second finding.
+                omitted += 1
+                continue
+            controls = {}
+            for field, (_, outcomes) in SPECS[kind].items():
+                value = item.get(field)
+                # JSON booleans are distinct from numbers, including Python's 0 == False.
+                state = next((state for allowed, state in outcomes.items()
+                              if type(value) is type(allowed) and value == allowed), 'not_reported')
+                controls[field] = {'value': value if state != 'not_reported' else None, 'state': state}
+            if kind == VAULT:
+                retention = item.get('softDeleteRetentionDays')
+                valid = type(retention) is int and 7 <= retention <= 90
+                controls['softDeleteRetentionDays'] = {'value': retention if valid else None,
+                                                       'state': 'reported' if valid else 'not_reported'}
+            observed[record.lower()] = {'id': record, 'name': str(item.get('name') or parts[8]),
+                                       'type': kind, 'subscriptionId': sub, 'location': str(item.get('location') or ''),
+                                       'controls': controls}
+        incomplete = sum(any(v['state'] == 'not_reported' for v in row['controls'].values())
+                         for row in observed.values())
+        state = ('partial' if omitted or incomplete else ('available' if observed else 'empty'))
+        sources.append({'source': label + ' configuration', 'status': state})
+        if omitted:
+            gaps.append(f'{label}: {omitted} invalid, out-of-scope or duplicate records omitted.')
+        if incomplete:
+            gaps.append(f'{label}: {incomplete} resources have controls that Azure Resource Graph did not report; defaults were not inferred.')
+        if not evidence:
+            gaps.append(label + ': no matching resources were visible; this is not a control pass.')
+        rows.extend(observed[key] for key in sorted(observed))
+    gaps.append('Storage and Key Vault evidence is account or vault configuration only. '
+                'Container access and retention, key or secret contents and expiry, effective network reachability, '
+                'and use of any authentication method were not assessed.')
+    return rows, sources, gaps
