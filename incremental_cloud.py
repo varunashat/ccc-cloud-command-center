@@ -695,7 +695,7 @@ button{background:#0f766e;color:#fff;border:0;border-radius:8px;padding:7px 14px
 .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-top:14px}
 .k{background:var(--p);border:1px solid var(--line);border-radius:12px;padding:12px 14px}.k small{color:var(--m);font-size:11px;text-transform:uppercase}.k b{display:block;font-size:21px;margin-top:4px}
 table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:7px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}th:nth-child(-n+2),td:nth-child(-n+2){text-align:left}
-th{color:var(--m);font-size:12px;position:sticky;top:0;background:var(--p)}.tw{max-height:620px;overflow:auto}.up{color:var(--r)}.dn{color:var(--g)}
+th{color:var(--m);font-size:12px;position:sticky;top:0;background:var(--p)}.tw{max-height:620px;overflow:auto}.up{color:var(--g)}.dn{color:var(--r)}
 td.w{white-space:normal;text-align:left;max-width:320px;color:var(--m);font-size:12px}
 #log{background:#030712;border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:12px Consolas,monospace;max-height:220px;overflow:auto;white-space:pre-wrap;color:#a5b4c8}
 .bar{height:8px;background:#1e293b;border-radius:6px;overflow:hidden}.bar>div{height:100%;background:linear-gradient(90deg,#0f766e,#22d3ee)}
@@ -725,13 +725,13 @@ function dl(u){location.href=u}
 async function load(m){var r=await J('/ai/incremental/summary?month='+encodeURIComponent(m));if(r.s!==200){$('#res').style.display='none';$('#none').style.display='block';return}
  $('#none').style.display='none';$('#res').style.display='block';var s=r.j,ok=s.customers.filter(function(c){return c.status=='ok'});
  var B=ok.reduce(function(a,c){return a+c.baseline},0),R=ok.reduce(function(a,c){return a+c.report},0),O=ok.reduce(function(a,c){return a+(c.one_off||0)},0);
- $('#kpis').innerHTML=[['Customers with cost',ok.length+' of '+s.customers.length],['Baseline ('+s.base.map(ML).join(', ')+')',f0(B)],[ML(s.month),f0(R)],['Incremental',(R-B>=0?'+':'')+f0(R-B)+' ('+pc(B?(R-B)/B:null)+')'],['One-off charges (excluded)',f0(O)]].map(function(k){return '<div class="k"><small>'+esc(k[0])+'</small><b>'+esc(k[1])+'</b></div>'}).join('');
+ $('#kpis').innerHTML=[['Customers with cost',ok.length+' of '+s.customers.length],['Baseline ('+s.base.map(ML).join(', ')+')',f0(B)],[ML(s.month),f0(R)],['Incremental',(R-B>=0?'+':'')+f0(R-B)+' ('+pc(B?(R-B)/B:null)+')',R-B>0?'up':(R-B<0?'dn':'')],['One-off charges (excluded)',f0(O)]].map(function(k){return '<div class="k"><small>'+esc(k[0])+'</small><b'+(k[2]?' class="'+k[2]+'"':'')+'>'+esc(k[1])+'</b></div>'}).join('');
  $('#rtitle').textContent=ML(s.month)+' vs '+s.base.map(ML).join(' / ')+' average · read '+s.pulled;
  $('#tbl tHead').innerHTML='<tr><th>Customer</th><th>Profile</th><th>Baseline</th><th>'+ML(s.month)+'</th><th>Incremental</th><th>%</th><th style="text-align:left">Main drivers</th><th></th></tr>';
  var rows=s.customers.slice().sort(function(a,b){return (b.incr==null?-1e18:b.incr)-(a.incr==null?-1e18:a.incr)});
  $('#tbl tBody').innerHTML=rows.map(function(c){if(c.status!='ok')return '<tr><td>'+esc(c.name)+'</td><td>'+esc(c.code)+'</td><td colspan="5" class="w">'+esc(c.status_text||c.status)+'</td><td></td></tr>';
   var d=(c.top_subs||[]).slice(0,2).map(function(x){return esc(x.name)+' '+(x.incr>=0?'+':'')+f0(x.incr)}).concat((c.top_svcs||[]).slice(0,1).map(function(x){return 'service '+esc(x.name)+' '+(x.incr>=0?'+':'')+f0(x.incr)})).join(' · ');
-  return '<tr><td>'+esc(c.name)+'</td><td>'+esc(c.code)+'</td><td>'+f0(c.baseline)+'</td><td>'+f0(c.report)+'</td><td class="'+(c.incr>0?'up':'dn')+'">'+(c.incr>=0?'+':'')+f0(c.incr)+'</td><td>'+pc(c.pct)+'</td><td class="w">'+d+(c.usage_only?'':' · <i>one-off included</i>')+'</td><td><a href="/ai/incremental/file?month='+encodeURIComponent(s.month)+'&name='+encodeURIComponent(c.file)+'">⬇ Excel</a></td></tr>'}).join('');
+  return '<tr><td>'+esc(c.name)+'</td><td>'+esc(c.code)+'</td><td>'+f0(c.baseline)+'</td><td>'+f0(c.report)+'</td><td class="'+(c.incr>0?'up':(c.incr<0?'dn':''))+'">'+(c.incr>=0?'+':'')+f0(c.incr)+'</td><td class="'+(c.incr>0?'up':(c.incr<0?'dn':''))+'">'+pc(c.pct)+'</td><td class="w">'+d+(c.usage_only?'':' · <i>one-off included</i>')+'</td><td><a href="/ai/incremental/file?month='+encodeURIComponent(s.month)+'&name='+encodeURIComponent(c.file)+'">⬇ Excel</a></td></tr>'}).join('');
  $('#foot').textContent='Each customer workbook: Calculation, By Subscription, By Resource Group, By Service, By Resource, One-off charges. Formulas as in the Etihad workbook (baseline = AVERAGE, incremental = month − baseline).';
  $('#sumdl').onclick=function(){dl('/ai/incremental/file?month='+encodeURIComponent(s.month)+'&name='+encodeURIComponent(s.summary_file))};
  $('#zipdl').onclick=function(){dl('/ai/incremental/zip?month='+encodeURIComponent(s.month))}}
