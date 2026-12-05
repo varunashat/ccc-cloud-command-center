@@ -46,7 +46,7 @@ jobs:
         run: |
           PREV=$(az containerapp show -n "$APP" -g "$RG" --query "properties.template.containers[0].image" -o tsv)
           echo "Previous image: $PREV"
-          az containerapp update -n "$APP" -g "$RG" --image "$ACR.azurecr.io/ccc:$TAG" -o none
+          az containerapp update -n "$APP" -g "$RG" --image "$ACR.azurecr.io/ccc:$TAG" --cpu 2 --memory 4Gi --min-replicas 0 -o none
           REV=$(az containerapp show -n "$APP" -g "$RG" --query properties.latestRevisionName -o tsv)
           for i in $(seq 1 30); do
             STATE=$(az containerapp revision show -n "$APP" -g "$RG" --revision "$REV" --query properties.healthState -o tsv)
