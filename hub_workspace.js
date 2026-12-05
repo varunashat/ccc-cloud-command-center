@@ -1120,6 +1120,7 @@
           }
           if (out.done) {
             logLine("Finished: " + (out.summary || "done"));
+            if (out.judge && (out.judge.blocked_or_captcha || out.judge.prompt_injection_suspected || out.judge.success === false)) logLine("Check: " + (out.judge.note || "") + (out.judge.prompt_injection_suspected ? " (a page may have tried to give the agent instructions)" : ""));
             if (/^could not|^unable|^failed/i.test(out.summary || "")) await autoRecover(out.summary, attempt, runAgent);
             break;
           }

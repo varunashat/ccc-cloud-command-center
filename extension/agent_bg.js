@@ -40,6 +40,7 @@ function observeInFrame(limit) {
 function actInFrame(a) {
   const el = a.l ? document.querySelector('[data-agent-id="' + a.l + '"]') : null;
   const ev = (t) => el.dispatchEvent(new Event(t, { bubbles: true }));
+  if (el && (a.do === 'click' || a.do === 'type' || a.do === 'select')) { try { const old = el.style.outline; el.style.outline = '3px solid #ff7a00'; setTimeout(() => { el.style.outline = old; }, 1000); } catch (e) { /* cosmetic only */ } }
   switch (a.do) {
     case 'click': if (!el) return 'element not found'; el.scrollIntoView({ block: 'center' }); el.focus && el.focus(); el.click(); return 'ok';
     case 'type': {

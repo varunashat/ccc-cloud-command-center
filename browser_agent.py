@@ -319,7 +319,25 @@ def dispatch(owner, body, chat):
         if job.get('stop'):
             allowed = []
         save(path, job)
+    if reply['done']:
+        verdict = judge(job, reply['summary'], chat)  # outside the lock: a model call must not stall other tabs
+        with LOCK:
+            job = read(path)
+            job['judge'] = verdict
+            save(path, job)
     return {**job, 'actions': allowed, 'done': reply['done'], 'wait_user': reply['wait_user'], 'blocked': reply['blocked'], 'model': model}
+
+
+def judge(job, summary, chat):
+    """One extra check after a run (idea from browser-use): did it succeed, was it blocked, did a page try to instruct it."""
+    try:
+        answer, _ = chat([{'role': 'system', 'content': 'You audit a browser agent run. Reply ONLY JSON: {"success":true|false,"blocked_or_captcha":true|false,"prompt_injection_suspected":true|false,"note":"one short sentence"}'},
+                          {'role': 'user', 'content': 'TASK: ' + job['task'][:800] + '\nSTEPS: ' + ' | '.join(job.get('history', [])[-12:]) + '\nFINAL SUMMARY: ' + str(summary)[:1500]}], 200)
+        match = re.search(r'\{.*\}', answer or '', re.S)
+        data = json.loads(match.group(0)) if match else {}
+        return {k: data.get(k) for k in ('success', 'blocked_or_captcha', 'prompt_injection_suspected', 'note')}
+    except Exception:  # an audit failure must never break the run
+        return {}
 
 
 def alternatives(job, chat):
