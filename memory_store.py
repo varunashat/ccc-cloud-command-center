@@ -159,9 +159,16 @@ def _text_of(name, raw):
         try:
             import io
             from pypdf import PdfReader
-            return '\n'.join((p.extract_text() or '') for p in PdfReader(io.BytesIO(raw)).pages[:80])
+            text = '\n'.join((p.extract_text() or '') for p in PdfReader(io.BytesIO(raw)).pages[:80])
         except Exception:
-            return ''
+            text = ''
+        if len(text.strip()) < 200:  # scanned PDF: let Azure Document Intelligence read it, if it is set up
+            import docintel
+            text = docintel.read(raw) or text
+        return text
+    if low.endswith(('.png', '.jpg', '.jpeg', '.tif', '.tiff', '.bmp', '.heif')):
+        import docintel
+        return docintel.read(raw)
     if low.endswith('.docx'):
         try:
             import io
