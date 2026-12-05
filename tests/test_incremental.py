@@ -87,3 +87,26 @@ def test_huge_customer_skips_resource_sheet_and_crash_customer_is_skipped(tmp_pa
     assert e['status'] == 'ok' and abs(e['incr'] - 90.0) < 1e-9 and any('By Resource sheet is left out' in n for n in e['notes'])
     assert 'By Resource' not in openpyxl.load_workbook(tmp_path / e['file']).sheetnames
     assert by['7']['status'] == 'failed' and 'Skipped' in by['7']['status_text']
+
+
+def test_report_assistant_uses_tools_and_saved_data(tmp_path, monkeypatch):
+    C.PACE = 0
+    az = C.Azure(fake=fake)
+    base = I.baseline_months('2026-11')
+    I.run_all(C, az, 'pcn.8372436B', base + ['2026-11'], base, '2026-11', tmp_path, '', False, True, lambda m: None)
+    monkeypatch.setattr(I, '_root', lambda: tmp_path.parent)
+    (tmp_path.parent / '2026-11').mkdir(exist_ok=True)
+    import shutil
+    shutil.copytree(tmp_path, tmp_path.parent / '2026-11', dirs_exist_ok=True)
+    seen = []
+
+    def chat(msgs, n):
+        last = msgs[-1]['content']
+        seen.append(last)
+        if not last.startswith('TOOL RESULT'):
+            return json.dumps({'tool': 'customer_table', 'args': {'code': '5151240', 'kind': 'svcs'}}), 'x'
+        return json.dumps({'final': 'SaaS grew by ' + str(json.loads(last.split('\n', 1)[1])['rows'][0]['incremental'])}), 'x'
+    out = I.ask('2026-11', '5151240', 'why did it grow?', [], chat=chat)
+    assert out['answer'] == 'SaaS grew by 90.0' and out['steps'][0]['tool'] == 'customer_table'
+    assert I.t_search('2026-11', {'text': 'ai-foundry'})['matches'][0]['customer'] == 'Etihad Airways'
+    assert 'error' in I.t_overview('2026-11', {'code': 'nope'})
