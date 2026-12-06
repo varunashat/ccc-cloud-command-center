@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import azure_data_posture as posture
 import hub_jobs
-from tests import test_modern_workspace_http as http_fixture
+import test_modern_workspace_http as http_fixture
 
 
 def resource(sub, kind, **fields):
@@ -29,6 +29,8 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
         vault = resource(sub, posture.VAULT, purgeProtection=False, softDelete=True,
                          softDeleteRetentionDays=30, azureRbacDataPlane=0,
                          publicNetworkAccess='Disabled', firewallDefaultAction='Deny')
+        sql = resource(sub, posture.SQL, minimumTls='1.2', publicNetworkAccess='SecuredByPerimeter',
+                       outboundNetworkRestriction='Enabled', administratorLogin='should-not-be-exported')
         other = resource(str(uuid4()), posture.VAULT, purgeProtection=True)
         queries = []
 
@@ -44,6 +46,8 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
                 return {'data': [storage]}
             if query == posture.query(posture.VAULT):
                 return {'data': [vault, other]}
+            if query == posture.query(posture.SQL):
+                return {'data': [sql]}
             return {'data': []}
 
         request = {'channel': 'assessment-hub', 'tenant': directory,
@@ -63,7 +67,14 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
         self.assertEqual(rows[posture.VAULT]['controls']['softDeleteRetentionDays']['value'], 30)
         self.assertNotIn(other['id'], raw)
         self.assertIn('softDeleteRetentionDays', section['csv'])
-        self.assertEqual(len(queries), 4)
+        self.assertEqual(rows[posture.SQL]['controls']['minimumTls']['state'], 'configured')
+        self.assertEqual(rows[posture.SQL]['controls']['publicNetworkAccess']['state'], 'review')
+        self.assertEqual(rows[posture.SQL]['controls']['outboundNetworkRestriction']['state'], 'configured')
+        self.assertIn('outboundNetworkRestriction', section['csv'])
+        self.assertNotIn('should-not-be-exported', raw)
+        self.assertEqual(len(queries), 5)
+        self.assertIn('properties.minimalTlsVersion', queries[3])
+        self.assertNotIn('administratorLogin', queries[3])
         self.assertIn('properties.minimumTlsVersion', queries[1])
         self.assertIn('properties.enablePurgeProtection', queries[2])
 
@@ -77,6 +88,30 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
 
         rows, sources, gaps = posture.collect(selected, call)
         self.assertEqual(rows, [])
-        self.assertEqual([source['status'] for source in sources], ['empty', 'unavailable'])
+        self.assertEqual([source['status'] for source in sources], ['empty', 'unavailable', 'empty'])
         self.assertIn('not a control pass', gaps[0])
         self.assertIn('configuration is unavailable', gaps[1])
+
+
+    def test_sql_unknown_states_and_invalid_scope_are_not_passes(self):
+        sub = str(uuid4())
+        selected = {'tenant': str(uuid4()), 'subscriptions': [sub]}
+        valid = resource(sub, posture.SQL, minimumTls=1.2, publicNetworkAccess='Disabled',
+                         outboundNetworkRestriction=None)
+        legacy = resource(sub, posture.SQL, minimumTls='1.1', publicNetworkAccess='Enabled',
+                          outboundNetworkRestriction='Disabled')
+        legacy['id'] = legacy['id'].rsplit('/', 1)[0] + '/legacy'
+        wrong_sub = resource(str(uuid4()), posture.SQL, minimumTls='1.3')
+        wrong_type = resource(sub, 'microsoft.sql/managedinstances', minimumTls='1.3')
+
+        def call(method, url, body, tenant):
+            return {'data': [valid, legacy, wrong_sub, wrong_type]
+                    if body['query'] == posture.query(posture.SQL) else []}
+
+        rows, sources, gaps = posture.collect(selected, call)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(sources[-1]['status'], 'partial')
+        self.assertEqual([item['state'] for item in rows[0]['controls'].values()],
+                         ['not_reported', 'configured', 'not_reported'])
+        self.assertTrue(all(item['state'] == 'review' for item in rows[1]['controls'].values()))
+        self.assertTrue(any('2 invalid' in note for note in gaps))

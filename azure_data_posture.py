@@ -1,10 +1,19 @@
-"""Read-only Storage and Key Vault account configuration from Azure Resource Graph."""
+"""Read-only Storage, Key Vault and SQL logical server configuration from Azure Resource Graph."""
 
 from discovery import azure_discovery as azure
 
 STORAGE = 'microsoft.storage/storageaccounts'
 VAULT = 'microsoft.keyvault/vaults'
+SQL = 'microsoft.sql/servers'
 SPECS = {
+    SQL: {
+        'minimumTls': ('minimalTlsVersion', {'None': 'review', '1.0': 'review', '1.1': 'review',
+                                             '1.2': 'configured', '1.3': 'configured'}),
+        'publicNetworkAccess': ('publicNetworkAccess', {'Disabled': 'configured', 'Enabled': 'review',
+                                                        'SecuredByPerimeter': 'review'}),
+        'outboundNetworkRestriction': ('restrictOutboundNetworkAccess', {'Enabled': 'configured',
+                                                                         'Disabled': 'review'}),
+    },
     STORAGE: {
         'secureTransfer': ('supportsHttpsTrafficOnly', {True: 'configured', False: 'review'}),
         'minimumTls': ('minimumTlsVersion', {'TLS1_0': 'review', 'TLS1_1': 'review',
@@ -36,7 +45,8 @@ def query(kind):
 def collect(selected, call):
     rows, sources, gaps = [], [], []
     subs, tenant = selected['subscriptions'], selected['tenant']
-    for kind, label in ((STORAGE, 'Azure Storage'), (VAULT, 'Azure Key Vault')):
+    for kind, label in ((STORAGE, 'Azure Storage'), (VAULT, 'Azure Key Vault'),
+                        (SQL, 'Azure SQL logical server')):
         try:
             evidence = azure.rg_query(call, subs, query(kind), tenant)
         except ValueError:
@@ -91,4 +101,7 @@ def collect(selected, call):
     gaps.append('Storage and Key Vault evidence is account or vault configuration only. '
                 'Container access and retention, key or secret contents and expiry, effective network reachability, '
                 'and use of any authentication method were not assessed.')
+    gaps.append('Azure SQL evidence covers logical server settings only. SQL Managed Instance, '
+                'firewall rules, private endpoint connectivity, authentication, auditing, database '
+                'encryption and observed traffic were not assessed by these checks.')
     return rows, sources, gaps
