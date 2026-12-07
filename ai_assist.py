@@ -63,17 +63,13 @@ APP_SYSTEM = '\n'.join([
 
 # TAM data files read through tam_proxy (path, label, keywords that select it)
 TAM_SOURCES = [
-    ('data/tam360.json', 'TAM 360', 'tam 360 tam360 customer customers client clients acr account manager am tam consultant segment csp ammp q1 q2 q3 q4 aed engagement success'),
     ('data/ea_dashboard.json', 'EA spend', 'ea enrollment enrolment enrollments spend billing 8372436b cost costs month mom top service services expiring reconciled usage'),
     ('data/ea_monthly_history.json', 'EA monthly history', 'history trend monthly months growth ea enrollment enrolment last year yoy'),
     ('data/ammp_opportunities.json', 'AMMP opportunities and claims', 'ammp claim claims nomination nominations invoice invoiced opportunity opportunities funding program ecif migration'),
     ('data/services-forecast.json', 'Services Forecast FY27', 'services forecast funnel wins win deal deals pipeline order book target achieved invoiced quarter q3 q4 h1 h2 santosh shahkar sompalli abu dhabi margin gp probability'),
-    ('tam_data.json', 'TAM accounts and workloads', 'workload workloads account accounts opps opportunity matrix catalog tam'),
 ]
-PAGE_SOURCE = {'tam360-dashboard.html': 'data/tam360.json', 'ammp-opportunities.html': 'data/ammp_opportunities.json',
-               'ammp-claims-dashboard.html': 'data/ammp_opportunities.json', 'services-forecast-dashboard.html': 'data/services-forecast.json',
-               'workbook.html': 'data/services-forecast.json', 'powerbi-azure-details.html': 'data/ea_dashboard.json',
-               'azure-acr.html': 'data/ea_dashboard.json', 'index.html': 'data/ea_dashboard.json'}
+PAGE_SOURCE = {'ammp-claims-dashboard.html': 'data/ammp_opportunities.json', 'services-forecast-dashboard.html': 'data/services-forecast.json',
+               'workbook.html': 'data/services-forecast.json'}
 STOP = set('the a an and or of for to in on at by with from what which who whom how many much is are was were be been do does did '
            'show list give me my our we us please tell about this that these those all any each per vs versus than then there their '
            'total sum value values amount top last next month months year years data dashboard'.split())

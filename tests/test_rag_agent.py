@@ -80,3 +80,23 @@ class TamKeepsOriginalLookTests(unittest.TestCase):
         self.assertTrue(U._is_tam('/tam/services-forecast-dashboard.html?x=1'))
         self.assertFalse(U._is_tam('/waf-assessment'))
         self.assertFalse(U._is_tam('/tamper'))
+
+
+class TamOnlyTwoPagesTests(unittest.TestCase):
+    def test_menu_has_only_the_two_pages(self):
+        import tam_proxy as P
+        self.assertEqual([f for f, _ in P.PAGES], ['ammp-claims-dashboard.html', 'services-forecast-dashboard.html'])
+        s = P.shell('x@y.z')
+        self.assertIn('src="/tam/ammp-claims-dashboard.html"', s)
+        for gone in ('index.html', 'tam360', 'ammp-opportunities', 'powerbi-azure-details', 'azure-acr', 'TAM Home'):
+            self.assertNotIn(gone, s)
+
+    def test_removed_pages_cannot_be_opened_but_kept_ones_and_assets_can(self):
+        import tam_proxy as P
+        for gone in ('/tam/index.html', '/tam/tam360-dashboard.html', '/tam/ammp-opportunities.html', '/tam/powerbi-azure-details.html',
+                     '/tam/azure-acr.html', '/tam/INDEX.HTML?x=1'):
+            self.assertIsNone(P.clean(gone), gone)
+        for ok in ('/tam/ammp-claims-dashboard.html', '/tam/services-forecast-dashboard.html?x=1', '/tam/workbook.html',
+                   '/tam/data/ammp_opportunities.json', '/tam/password-gate.js', '/tam/api/ask'):
+            self.assertIsNotNone(P.clean(ok), ok)
+        self.assertEqual(P.clean('/tam/'), 'ammp-claims-dashboard.html')

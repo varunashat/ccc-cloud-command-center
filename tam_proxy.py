@@ -7,6 +7,7 @@ server side (short cache), only for users already signed in to Cloud Command Cen
 frame of the /tam shell, so the TAM password screen is skipped (same host) and the allow-list of
 Cloud Command Center is the gate.
 """
+import json
 import os
 import re
 import threading
@@ -20,11 +21,12 @@ MAX_BYTES = 40 * 1024 * 1024
 SAFE_PATH = re.compile(r'^[A-Za-z0-9._~!$&\'()*+,;=:@%/?-]*$')
 API_PASS = ('api/ask-services', 'api/live/', 'api/edit/', 'api/ask')   # TAM API routes forwarded as-is
 
-PAGES = [  # (file, menu label)
-    ('index.html', 'TAM Home'), ('tam360-dashboard.html', 'TAM 360'), ('ammp-opportunities.html', 'AMMP Opportunities'),
+PAGES = [  # (file, menu label): the only two pages in the TAM menu
     ('ammp-claims-dashboard.html', 'AMMP Claims'), ('services-forecast-dashboard.html', 'Services Forecast FY27'),
-    ('workbook.html', 'Services Workbook'), ('powerbi-azure-details.html', 'Azure Details'), ('azure-acr.html', 'Azure ACR'),
 ]
+DEFAULT_PAGE = PAGES[0][0]
+# html files that may be served: the two pages, plus the workbook viewer that the Services Forecast "Workbook" tab shows in a frame
+ALLOWED_HTML = {f for f, _ in PAGES} | {'workbook.html'}
 
 _cache = {}
 _lock = threading.Lock()
@@ -36,7 +38,9 @@ def clean(path):
     base = p.split('?', 1)[0].split('#', 1)[0]
     if not SAFE_PATH.match(p) or '..' in base.split('/') or base.startswith('/') or '\\' in p:
         return None
-    return p or 'index.html'
+    if base.lower().endswith('.html') and base not in ALLOWED_HTML:
+        return None    # removed pages (TAM Home, TAM 360, AMMP Opportunities, Azure Details, Azure ACR) cannot be opened
+    return p or DEFAULT_PAGE
 
 
 def _rewrite(body, ctype):
@@ -82,6 +86,7 @@ def api_allowed(rel):
 
 
 def shell(user):
+    allowed = json.dumps([f for f, _ in PAGES])
     items = ''.join(f'<a href="/tam/{f}" target="tamframe" data-f="{f}">{label}</a>' for f, label in PAGES)
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>TAM Dashboard - Cloud Command Center</title>
@@ -96,13 +101,13 @@ iframe{{flex:1;border:0;background:#fff;height:100vh}}
 </style></head><body>
 <nav><h1>TAM Dashboard</h1><div class="who">Signed in: {user}</div>{items}
 <a class="back" href="/">&larr; Cloud Command Center</a></nav>
-<iframe name="tamframe" id="tamframe" src="/tam/index.html" title="TAM dashboard"></iframe>
+<iframe name="tamframe" id="tamframe" src="/tam/{DEFAULT_PAGE}" title="TAM dashboard"></iframe>
 <script>
 const fr=document.getElementById('tamframe'),links=[...document.querySelectorAll('nav a[data-f]')];
 const mark=()=>{{let f='';try{{f=fr.contentWindow.location.pathname.replace('/tam/','')}}catch(e){{}};links.forEach(a=>a.classList.toggle('on',a.dataset.f===f));
   if(f)history.replaceState(null,'','/tam#'+f)}};
 fr.addEventListener('load',mark);
-const start=location.hash.slice(1);if(/^[a-z0-9._-]+\\.html$/i.test(start))fr.src='/tam/'+start;
+const ALLOWED={allowed};const start=location.hash.slice(1);if(ALLOWED.indexOf(start)>=0)fr.src='/tam/'+start;
 </script></body></html>"""
 
 
