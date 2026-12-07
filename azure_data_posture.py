@@ -1,11 +1,18 @@
-"""Read-only Storage, Key Vault and SQL logical server configuration from Azure Resource Graph."""
+"""Read-only Storage, Key Vault, SQL logical server and Container Registry configuration from Azure Resource Graph."""
 
 from discovery import azure_discovery as azure
 
 STORAGE = 'microsoft.storage/storageaccounts'
 VAULT = 'microsoft.keyvault/vaults'
 SQL = 'microsoft.sql/servers'
+REGISTRY = 'microsoft.containerregistry/registries'
 SPECS = {
+    REGISTRY: {
+        'adminAccountEnabled': ('adminUserEnabled', {True: 'review', False: 'configured'}),
+        'anonymousPullEnabled': ('anonymousPullEnabled', {True: 'review', False: 'configured'}),
+        'publicNetworkAccess': ('publicNetworkAccess', {'Disabled': 'configured', 'Enabled': 'review'}),
+        'firewallDefaultAction': ('networkRuleSet.defaultAction', {'Deny': 'configured', 'Allow': 'review'}),
+    },
     SQL: {
         'minimumTls': ('minimalTlsVersion', {'None': 'review', '1.0': 'review', '1.1': 'review',
                                              '1.2': 'configured', '1.3': 'configured'}),
@@ -46,7 +53,7 @@ def collect(selected, call):
     rows, sources, gaps = [], [], []
     subs, tenant = selected['subscriptions'], selected['tenant']
     for kind, label in ((STORAGE, 'Azure Storage'), (VAULT, 'Azure Key Vault'),
-                        (SQL, 'Azure SQL logical server')):
+                        (SQL, 'Azure SQL logical server'), (REGISTRY, 'Azure Container Registry')):
         try:
             evidence = azure.rg_query(call, subs, query(kind), tenant)
         except ValueError:
@@ -104,4 +111,7 @@ def collect(selected, call):
     gaps.append('Azure SQL evidence covers logical server settings only. SQL Managed Instance, '
                 'firewall rules, private endpoint connectivity, authentication, auditing, database '
                 'encryption and observed traffic were not assessed by these checks.')
+    gaps.append('Azure Container Registry evidence reflects reported registry settings, not actual '
+                'reachability or use. Unreported controls may be unavailable for the SKU. Credentials, '
+                'repository permissions, image contents, vulnerabilities and private endpoint traffic were not collected.')
     return rows, sources, gaps

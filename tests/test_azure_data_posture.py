@@ -31,6 +31,9 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
                          publicNetworkAccess='Disabled', firewallDefaultAction='Deny')
         sql = resource(sub, posture.SQL, minimumTls='1.2', publicNetworkAccess='SecuredByPerimeter',
                        outboundNetworkRestriction='Enabled', administratorLogin='should-not-be-exported')
+        registry = resource(sub, posture.REGISTRY, adminAccountEnabled=True, anonymousPullEnabled=False,
+                            publicNetworkAccess='Enabled', firewallDefaultAction='Deny',
+                            unprojectedMarker='do-not-export-this-marker')
         other = resource(str(uuid4()), posture.VAULT, purgeProtection=True)
         queries = []
 
@@ -48,6 +51,8 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
                 return {'data': [vault, other]}
             if query == posture.query(posture.SQL):
                 return {'data': [sql]}
+            if query == posture.query(posture.REGISTRY):
+                return {'data': [registry]}
             return {'data': []}
 
         request = {'channel': 'assessment-hub', 'tenant': directory,
@@ -72,7 +77,12 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
         self.assertEqual(rows[posture.SQL]['controls']['outboundNetworkRestriction']['state'], 'configured')
         self.assertIn('outboundNetworkRestriction', section['csv'])
         self.assertNotIn('should-not-be-exported', raw)
-        self.assertEqual(len(queries), 5)
+        self.assertEqual(rows[posture.REGISTRY]['controls']['adminAccountEnabled']['state'], 'review')
+        self.assertEqual(rows[posture.REGISTRY]['controls']['anonymousPullEnabled']['state'], 'configured')
+        self.assertIn('adminAccountEnabled', section['csv'])
+        self.assertNotIn('do-not-export-this-marker', raw)
+        self.assertEqual(len(queries), 6)
+        self.assertIn('properties.networkRuleSet.defaultAction', queries[4])
         self.assertIn('properties.minimalTlsVersion', queries[3])
         self.assertNotIn('administratorLogin', queries[3])
         self.assertIn('properties.minimumTlsVersion', queries[1])
@@ -88,7 +98,7 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
 
         rows, sources, gaps = posture.collect(selected, call)
         self.assertEqual(rows, [])
-        self.assertEqual([source['status'] for source in sources], ['empty', 'unavailable', 'empty'])
+        self.assertEqual([source['status'] for source in sources], ['empty', 'unavailable', 'empty', 'empty'])
         self.assertIn('not a control pass', gaps[0])
         self.assertIn('configuration is unavailable', gaps[1])
 
@@ -110,8 +120,24 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
 
         rows, sources, gaps = posture.collect(selected, call)
         self.assertEqual(len(rows), 2)
-        self.assertEqual(sources[-1]['status'], 'partial')
+        self.assertEqual(sources[-2]['status'], 'partial')
         self.assertEqual([item['state'] for item in rows[0]['controls'].values()],
                          ['not_reported', 'configured', 'not_reported'])
         self.assertTrue(all(item['state'] == 'review' for item in rows[1]['controls'].values()))
         self.assertTrue(any('2 invalid' in note for note in gaps))
+
+
+    def test_registry_missing_and_malformed_flags_are_unknown(self):
+        sub = str(uuid4())
+        selected = {'tenant': str(uuid4()), 'subscriptions': [sub]}
+        registry = resource(sub, posture.REGISTRY, adminAccountEnabled=0, anonymousPullEnabled=True,
+                            publicNetworkAccess='Disabled')
+
+        def call(method, url, body, tenant):
+            return {'data': [registry] if body['query'] == posture.query(posture.REGISTRY) else []}
+
+        rows, sources, gaps = posture.collect(selected, call)
+        self.assertEqual(sources[-1]['status'], 'partial')
+        self.assertEqual([control['state'] for control in rows[0]['controls'].values()],
+                         ['not_reported', 'review', 'configured', 'not_reported'])
+        self.assertTrue(any('SKU' in gap for gap in gaps))
