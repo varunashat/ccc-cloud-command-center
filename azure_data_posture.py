@@ -1,4 +1,4 @@
-"""Read-only Storage, Key Vault, SQL logical server and Container Registry configuration from Azure Resource Graph."""
+"""Read-only Azure service configuration from Azure Resource Graph."""
 
 from discovery import azure_discovery as azure
 
@@ -6,7 +6,15 @@ STORAGE = 'microsoft.storage/storageaccounts'
 VAULT = 'microsoft.keyvault/vaults'
 SQL = 'microsoft.sql/servers'
 REGISTRY = 'microsoft.containerregistry/registries'
+APP_SERVICE = 'microsoft.web/sites'
 SPECS = {
+    APP_SERVICE: {
+        'httpsOnly': ('httpsOnly', {True: 'configured', False: 'review'}),
+        'publicNetworkAccess': ('publicNetworkAccess', {'Disabled': 'configured', 'Enabled': 'review'}),
+        'minimumTls': ('siteConfig.minTlsVersion', {'1.0': 'review', '1.1': 'review',
+                                                    '1.2': 'configured', '1.3': 'configured'}),
+        'clientCertificateEnabled': ('clientCertEnabled', {True: 'reported', False: 'reported'}),
+    },
     REGISTRY: {
         'adminAccountEnabled': ('adminUserEnabled', {True: 'review', False: 'configured'}),
         'anonymousPullEnabled': ('anonymousPullEnabled', {True: 'review', False: 'configured'}),
@@ -53,7 +61,8 @@ def collect(selected, call):
     rows, sources, gaps = [], [], []
     subs, tenant = selected['subscriptions'], selected['tenant']
     for kind, label in ((STORAGE, 'Azure Storage'), (VAULT, 'Azure Key Vault'),
-                        (SQL, 'Azure SQL logical server'), (REGISTRY, 'Azure Container Registry')):
+                        (SQL, 'Azure SQL logical server'), (REGISTRY, 'Azure Container Registry'),
+                        (APP_SERVICE, 'App Service and Function Apps')):
         try:
             evidence = azure.rg_query(call, subs, query(kind), tenant)
         except ValueError:
@@ -114,4 +123,7 @@ def collect(selected, call):
     gaps.append('Azure Container Registry evidence reflects reported registry settings, not actual '
                 'reachability or use. Unreported controls may be unavailable for the SKU. Credentials, '
                 'repository permissions, image contents, vulnerabilities and private endpoint traffic were not collected.')
+    gaps.append('App Service and Function App evidence covers top-level site resources only. '
+                'Deployment slots, SCM settings, application authentication, actual reachability, and certificate '
+                'requirements or enforcement were not assessed. No app settings or secrets were read.')
     return rows, sources, gaps

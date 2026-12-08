@@ -34,6 +34,8 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
         registry = resource(sub, posture.REGISTRY, adminAccountEnabled=True, anonymousPullEnabled=False,
                             publicNetworkAccess='Enabled', firewallDefaultAction='Deny',
                             unprojectedMarker='do-not-export-this-marker')
+        site = resource(sub, posture.APP_SERVICE, httpsOnly=True, publicNetworkAccess='Disabled',
+                        minimumTls='1.1', clientCertificateEnabled=False, appSettings='omit-application-settings')
         other = resource(str(uuid4()), posture.VAULT, purgeProtection=True)
         queries = []
 
@@ -53,6 +55,8 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
                 return {'data': [sql]}
             if query == posture.query(posture.REGISTRY):
                 return {'data': [registry]}
+            if query == posture.query(posture.APP_SERVICE):
+                return {'data': [site]}
             return {'data': []}
 
         request = {'channel': 'assessment-hub', 'tenant': directory,
@@ -81,7 +85,15 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
         self.assertEqual(rows[posture.REGISTRY]['controls']['anonymousPullEnabled']['state'], 'configured')
         self.assertIn('adminAccountEnabled', section['csv'])
         self.assertNotIn('do-not-export-this-marker', raw)
-        self.assertEqual(len(queries), 6)
+        self.assertEqual(rows[posture.APP_SERVICE]['controls']['httpsOnly']['state'], 'configured')
+        self.assertEqual(rows[posture.APP_SERVICE]['controls']['minimumTls']['state'], 'review')
+        self.assertEqual(rows[posture.APP_SERVICE]['controls']['clientCertificateEnabled'],
+                         {'state': 'reported', 'value': False})
+        self.assertIn('clientCertificateEnabled', section['csv'])
+        self.assertNotIn('omit-application-settings', raw)
+        self.assertEqual(len(queries), 7)
+        self.assertIn('properties.siteConfig.minTlsVersion', queries[5])
+        self.assertNotIn('appSettings', queries[5])
         self.assertIn('properties.networkRuleSet.defaultAction', queries[4])
         self.assertIn('properties.minimalTlsVersion', queries[3])
         self.assertNotIn('administratorLogin', queries[3])
@@ -98,7 +110,7 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
 
         rows, sources, gaps = posture.collect(selected, call)
         self.assertEqual(rows, [])
-        self.assertEqual([source['status'] for source in sources], ['empty', 'unavailable', 'empty', 'empty'])
+        self.assertEqual([source['status'] for source in sources], ['empty', 'unavailable', 'empty', 'empty', 'empty'])
         self.assertIn('not a control pass', gaps[0])
         self.assertIn('configuration is unavailable', gaps[1])
 
@@ -120,7 +132,7 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
 
         rows, sources, gaps = posture.collect(selected, call)
         self.assertEqual(len(rows), 2)
-        self.assertEqual(sources[-2]['status'], 'partial')
+        self.assertEqual(sources[-3]['status'], 'partial')
         self.assertEqual([item['state'] for item in rows[0]['controls'].values()],
                          ['not_reported', 'configured', 'not_reported'])
         self.assertTrue(all(item['state'] == 'review' for item in rows[1]['controls'].values()))
@@ -137,7 +149,24 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
             return {'data': [registry] if body['query'] == posture.query(posture.REGISTRY) else []}
 
         rows, sources, gaps = posture.collect(selected, call)
-        self.assertEqual(sources[-1]['status'], 'partial')
+        self.assertEqual(sources[-2]['status'], 'partial')
         self.assertEqual([control['state'] for control in rows[0]['controls'].values()],
                          ['not_reported', 'review', 'configured', 'not_reported'])
         self.assertTrue(any('SKU' in gap for gap in gaps))
+
+
+    def test_app_service_missing_configuration_and_slots_do_not_pass(self):
+        sub = str(uuid4())
+        selected = {'tenant': str(uuid4()), 'subscriptions': [sub]}
+        site = resource(sub, posture.APP_SERVICE, httpsOnly=False, publicNetworkAccess=None)
+        slot = dict(site, id=site['id'] + '/slots/test', httpsOnly=True)
+
+        def call(method, url, body, tenant):
+            return {'data': [site, slot] if body['query'] == posture.query(posture.APP_SERVICE) else []}
+
+        rows, sources, gaps = posture.collect(selected, call)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(sources[-1]['status'], 'partial')
+        self.assertEqual([control['state'] for control in rows[0]['controls'].values()],
+                         ['review', 'not_reported', 'not_reported', 'not_reported'])
+        self.assertTrue(any('Deployment slots' in gap for gap in gaps))
