@@ -7,7 +7,15 @@ VAULT = 'microsoft.keyvault/vaults'
 SQL = 'microsoft.sql/servers'
 REGISTRY = 'microsoft.containerregistry/registries'
 APP_SERVICE = 'microsoft.web/sites'
+COSMOS = 'microsoft.documentdb/databaseaccounts'
 SPECS = {
+    COSMOS: {
+        'localAuthenticationDisabled': ('disableLocalAuth', {True: 'configured', False: 'review'}),
+        'minimumTls': ('minimalTlsVersion', {'Tls': 'review', 'Tls11': 'review',
+                                             'Tls12': 'configured', 'Tls13': 'configured'}),
+        'publicNetworkAccess': ('publicNetworkAccess', {'Disabled': 'configured', 'Enabled': 'review',
+                                                        'SecuredByPerimeter': 'review'}),
+    },
     APP_SERVICE: {
         'httpsOnly': ('httpsOnly', {True: 'configured', False: 'review'}),
         'publicNetworkAccess': ('publicNetworkAccess', {'Disabled': 'configured', 'Enabled': 'review'}),
@@ -62,7 +70,7 @@ def collect(selected, call):
     subs, tenant = selected['subscriptions'], selected['tenant']
     for kind, label in ((STORAGE, 'Azure Storage'), (VAULT, 'Azure Key Vault'),
                         (SQL, 'Azure SQL logical server'), (REGISTRY, 'Azure Container Registry'),
-                        (APP_SERVICE, 'App Service and Function Apps')):
+                        (APP_SERVICE, 'App Service and Function Apps'), (COSMOS, 'Azure Cosmos DB')):
         try:
             evidence = azure.rg_query(call, subs, query(kind), tenant)
         except ValueError:
@@ -126,4 +134,7 @@ def collect(selected, call):
     gaps.append('App Service and Function App evidence covers top-level site resources only. '
                 'Deployment slots, SCM settings, application authentication, actual reachability, and certificate '
                 'requirements or enforcement were not assessed. No app settings or secrets were read.')
+    gaps.append('Azure Cosmos DB evidence is limited to ARM database account settings, not vCore resources. '
+                'Interpret authentication and TLS flags with the account API; defaults, effective reachability, '
+                'network rules, credentials, data-plane roles and actual authentication were not assessed.')
     return rows, sources, gaps

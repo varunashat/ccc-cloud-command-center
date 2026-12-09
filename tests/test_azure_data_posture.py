@@ -36,6 +36,8 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
                             unprojectedMarker='do-not-export-this-marker')
         site = resource(sub, posture.APP_SERVICE, httpsOnly=True, publicNetworkAccess='Disabled',
                         minimumTls='1.1', clientCertificateEnabled=False, appSettings='omit-application-settings')
+        cosmos = resource(sub, posture.COSMOS, localAuthenticationDisabled=False, minimumTls='Tls12',
+                          publicNetworkAccess='SecuredByPerimeter', documentEndpoint='omit-document-endpoint')
         other = resource(str(uuid4()), posture.VAULT, purgeProtection=True)
         queries = []
 
@@ -57,6 +59,8 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
                 return {'data': [registry]}
             if query == posture.query(posture.APP_SERVICE):
                 return {'data': [site]}
+            if query == posture.query(posture.COSMOS):
+                return {'data': [cosmos]}
             return {'data': []}
 
         request = {'channel': 'assessment-hub', 'tenant': directory,
@@ -91,7 +95,14 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
                          {'state': 'reported', 'value': False})
         self.assertIn('clientCertificateEnabled', section['csv'])
         self.assertNotIn('omit-application-settings', raw)
-        self.assertEqual(len(queries), 7)
+        self.assertEqual(rows[posture.COSMOS]['controls']['localAuthenticationDisabled']['state'], 'review')
+        self.assertEqual(rows[posture.COSMOS]['controls']['minimumTls']['state'], 'configured')
+        self.assertEqual(rows[posture.COSMOS]['controls']['publicNetworkAccess']['state'], 'review')
+        self.assertIn('localAuthenticationDisabled', section['csv'])
+        self.assertNotIn('omit-document-endpoint', raw)
+        self.assertEqual(len(queries), 8)
+        self.assertIn('properties.disableLocalAuth', queries[6])
+        self.assertNotIn('documentEndpoint', queries[6])
         self.assertIn('properties.siteConfig.minTlsVersion', queries[5])
         self.assertNotIn('appSettings', queries[5])
         self.assertIn('properties.networkRuleSet.defaultAction', queries[4])
@@ -110,7 +121,7 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
 
         rows, sources, gaps = posture.collect(selected, call)
         self.assertEqual(rows, [])
-        self.assertEqual([source['status'] for source in sources], ['empty', 'unavailable', 'empty', 'empty', 'empty'])
+        self.assertEqual([source['status'] for source in sources], ['empty', 'unavailable', 'empty', 'empty', 'empty', 'empty'])
         self.assertIn('not a control pass', gaps[0])
         self.assertIn('configuration is unavailable', gaps[1])
 
@@ -132,7 +143,7 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
 
         rows, sources, gaps = posture.collect(selected, call)
         self.assertEqual(len(rows), 2)
-        self.assertEqual(sources[-3]['status'], 'partial')
+        self.assertEqual(next(s['status'] for s in sources if s['source'].startswith('Azure SQL')), 'partial')
         self.assertEqual([item['state'] for item in rows[0]['controls'].values()],
                          ['not_reported', 'configured', 'not_reported'])
         self.assertTrue(all(item['state'] == 'review' for item in rows[1]['controls'].values()))
@@ -149,7 +160,7 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
             return {'data': [registry] if body['query'] == posture.query(posture.REGISTRY) else []}
 
         rows, sources, gaps = posture.collect(selected, call)
-        self.assertEqual(sources[-2]['status'], 'partial')
+        self.assertEqual(next(s['status'] for s in sources if s['source'].startswith('Azure Container Registry')), 'partial')
         self.assertEqual([control['state'] for control in rows[0]['controls'].values()],
                          ['not_reported', 'review', 'configured', 'not_reported'])
         self.assertTrue(any('SKU' in gap for gap in gaps))
@@ -166,7 +177,29 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
 
         rows, sources, gaps = posture.collect(selected, call)
         self.assertEqual(len(rows), 1)
-        self.assertEqual(sources[-1]['status'], 'partial')
+        self.assertEqual(next(s['status'] for s in sources if s['source'].startswith('App Service')), 'partial')
         self.assertEqual([control['state'] for control in rows[0]['controls'].values()],
                          ['review', 'not_reported', 'not_reported', 'not_reported'])
         self.assertTrue(any('Deployment slots' in gap for gap in gaps))
+
+    def test_cosmos_unknown_values_and_wrong_scope_are_not_passes(self):
+        sub = str(uuid4())
+        selected = {'tenant': str(uuid4()), 'subscriptions': [sub]}
+        valid = resource(sub, posture.COSMOS, localAuthenticationDisabled=1,
+                         minimumTls='Tls11', publicNetworkAccess=None)
+        other = resource(str(uuid4()), posture.COSMOS, localAuthenticationDisabled=True)
+
+        def call(method, url, body, tenant):
+            self.assertEqual(body['subscriptions'], [sub])
+            self.assertEqual(tenant, selected['tenant'])
+            return {'data': [valid, other] if body['query'] == posture.query(posture.COSMOS) else []}
+
+        rows, sources, gaps = posture.collect(selected, call)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(sources[-1], {'source': 'Azure Cosmos DB configuration', 'status': 'partial'})
+        self.assertEqual(list(rows[0]['controls'].values()), [
+            {'state': 'not_reported', 'value': None},
+            {'state': 'review', 'value': 'Tls11'},
+            {'state': 'not_reported', 'value': None},
+        ])
+        self.assertTrue(any('vCore' in gap for gap in gaps))
