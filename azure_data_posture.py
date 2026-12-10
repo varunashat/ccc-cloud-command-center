@@ -8,7 +8,14 @@ SQL = 'microsoft.sql/servers'
 REGISTRY = 'microsoft.containerregistry/registries'
 APP_SERVICE = 'microsoft.web/sites'
 COSMOS = 'microsoft.documentdb/databaseaccounts'
+POSTGRES = 'microsoft.dbforpostgresql/flexibleservers'
 SPECS = {
+    POSTGRES: {
+        'publicNetworkAccess': ('network.publicNetworkAccess', {'Disabled': 'configured', 'Enabled': 'review'}),
+        'entraAuthentication': ('authConfig.activeDirectoryAuth', {'Enabled': 'configured', 'Disabled': 'review'}),
+        'passwordAuthentication': ('authConfig.passwordAuth', {'Enabled': 'review', 'Disabled': 'configured'}),
+        'geoRedundantBackup': ('backup.geoRedundantBackup', {'Enabled': 'reported', 'Disabled': 'reported'}),
+    },
     COSMOS: {
         'localAuthenticationDisabled': ('disableLocalAuth', {True: 'configured', False: 'review'}),
         'minimumTls': ('minimalTlsVersion', {'Tls': 'review', 'Tls11': 'review',
@@ -70,7 +77,8 @@ def collect(selected, call):
     subs, tenant = selected['subscriptions'], selected['tenant']
     for kind, label in ((STORAGE, 'Azure Storage'), (VAULT, 'Azure Key Vault'),
                         (SQL, 'Azure SQL logical server'), (REGISTRY, 'Azure Container Registry'),
-                        (APP_SERVICE, 'App Service and Function Apps'), (COSMOS, 'Azure Cosmos DB')):
+                        (APP_SERVICE, 'App Service and Function Apps'), (COSMOS, 'Azure Cosmos DB'),
+                        (POSTGRES, 'Azure Database for PostgreSQL Flexible Server')):
         try:
             evidence = azure.rg_query(call, subs, query(kind), tenant)
         except ValueError:
@@ -137,4 +145,8 @@ def collect(selected, call):
     gaps.append('Azure Cosmos DB evidence is limited to ARM database account settings, not vCore resources. '
                 'Interpret authentication and TLS flags with the account API; defaults, effective reachability, '
                 'network rules, credentials, data-plane roles and actual authentication were not assessed.')
+    gaps.append('PostgreSQL evidence is limited to Flexible Server configuration. VNet-integrated servers '
+                'may not report public access. Authentication modes do not verify actual sign-ins. '
+                'Geo-redundant backup is inventory only, not a recovery verdict; firewall rules, '
+                'private reachability, TLS settings and restore readiness were not assessed.')
     return rows, sources, gaps

@@ -38,6 +38,9 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
                         minimumTls='1.1', clientCertificateEnabled=False, appSettings='omit-application-settings')
         cosmos = resource(sub, posture.COSMOS, localAuthenticationDisabled=False, minimumTls='Tls12',
                           publicNetworkAccess='SecuredByPerimeter', documentEndpoint='omit-document-endpoint')
+        postgres = resource(sub, posture.POSTGRES, publicNetworkAccess='Disabled', entraAuthentication='Enabled',
+                            passwordAuthentication='Enabled', geoRedundantBackup='Disabled',
+                            administratorLogin='omit-postgres-login')
         other = resource(str(uuid4()), posture.VAULT, purgeProtection=True)
         queries = []
 
@@ -61,6 +64,8 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
                 return {'data': [site]}
             if query == posture.query(posture.COSMOS):
                 return {'data': [cosmos]}
+            if query == posture.query(posture.POSTGRES):
+                return {'data': [postgres]}
             return {'data': []}
 
         request = {'channel': 'assessment-hub', 'tenant': directory,
@@ -100,7 +105,16 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
         self.assertEqual(rows[posture.COSMOS]['controls']['publicNetworkAccess']['state'], 'review')
         self.assertIn('localAuthenticationDisabled', section['csv'])
         self.assertNotIn('omit-document-endpoint', raw)
-        self.assertEqual(len(queries), 8)
+        controls = rows[posture.POSTGRES]['controls']
+        self.assertEqual(controls['publicNetworkAccess']['state'], 'configured')
+        self.assertEqual(controls['entraAuthentication']['state'], 'configured')
+        self.assertEqual(controls['passwordAuthentication']['state'], 'review')
+        self.assertEqual(controls['geoRedundantBackup'], {'value': 'Disabled', 'state': 'reported'})
+        self.assertIn('geoRedundantBackup', section['csv'])
+        self.assertNotIn('omit-postgres-login', raw)
+        self.assertEqual(len(queries), 9)
+        self.assertIn('properties.network.publicNetworkAccess', queries[7])
+        self.assertNotIn('administratorLogin', queries[7])
         self.assertIn('properties.disableLocalAuth', queries[6])
         self.assertNotIn('documentEndpoint', queries[6])
         self.assertIn('properties.siteConfig.minTlsVersion', queries[5])
@@ -121,7 +135,7 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
 
         rows, sources, gaps = posture.collect(selected, call)
         self.assertEqual(rows, [])
-        self.assertEqual([source['status'] for source in sources], ['empty', 'unavailable', 'empty', 'empty', 'empty', 'empty'])
+        self.assertEqual([source['status'] for source in sources], ['empty', 'unavailable', 'empty', 'empty', 'empty', 'empty', 'empty'])
         self.assertIn('not a control pass', gaps[0])
         self.assertIn('configuration is unavailable', gaps[1])
 
@@ -196,10 +210,30 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
 
         rows, sources, gaps = posture.collect(selected, call)
         self.assertEqual(len(rows), 1)
-        self.assertEqual(sources[-1], {'source': 'Azure Cosmos DB configuration', 'status': 'partial'})
+        self.assertIn({'source': 'Azure Cosmos DB configuration', 'status': 'partial'}, sources)
         self.assertEqual(list(rows[0]['controls'].values()), [
             {'state': 'not_reported', 'value': None},
             {'state': 'review', 'value': 'Tls11'},
             {'state': 'not_reported', 'value': None},
         ])
         self.assertTrue(any('vCore' in gap for gap in gaps))
+
+    def test_postgres_missing_access_and_invalid_enum_are_unknown(self):
+        sub = str(uuid4())
+        selected = {'tenant': str(uuid4()), 'subscriptions': [sub]}
+        server = resource(sub, posture.POSTGRES, entraAuthentication='Disabled',
+                          passwordAuthentication=True, geoRedundantBackup='Enabled')
+        unrelated = resource(sub, 'microsoft.dbforpostgresql/servers', publicNetworkAccess='Disabled')
+
+        def call(method, url, body, tenant):
+            self.assertEqual(body['subscriptions'], [sub])
+            self.assertEqual(tenant, selected['tenant'])
+            return {'data': [server, unrelated] if body['query'] == posture.query(posture.POSTGRES) else []}
+
+        rows, sources, gaps = posture.collect(selected, call)
+        self.assertEqual(len(rows), 1)
+        self.assertIn({'source': 'Azure Database for PostgreSQL Flexible Server configuration', 'status': 'partial'},
+                      sources)
+        self.assertEqual([control['state'] for control in rows[0]['controls'].values()],
+                         ['not_reported', 'review', 'not_reported', 'reported'])
+        self.assertTrue(any('restore readiness' in gap for gap in gaps))
