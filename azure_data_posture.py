@@ -9,7 +9,13 @@ REGISTRY = 'microsoft.containerregistry/registries'
 APP_SERVICE = 'microsoft.web/sites'
 COSMOS = 'microsoft.documentdb/databaseaccounts'
 POSTGRES = 'microsoft.dbforpostgresql/flexibleservers'
+MYSQL = 'microsoft.dbformysql/flexibleservers'
 SPECS = {
+    MYSQL: {
+        'publicNetworkAccess': ('network.publicNetworkAccess', {'Disabled': 'configured', 'Enabled': 'review'}),
+        'highAvailabilityMode': ('highAvailability.mode', {'Disabled': 'reported', 'SameZone': 'reported',
+                                                            'ZoneRedundant': 'reported'}),
+    },
     POSTGRES: {
         'publicNetworkAccess': ('network.publicNetworkAccess', {'Disabled': 'configured', 'Enabled': 'review'}),
         'entraAuthentication': ('authConfig.activeDirectoryAuth', {'Enabled': 'configured', 'Disabled': 'review'}),
@@ -69,6 +75,8 @@ def query(kind):
     fields = [f'{label}=properties.{prop}' for label, (prop, _) in SPECS[kind].items()]
     if kind == VAULT:
         fields.append('softDeleteRetentionDays=properties.softDeleteRetentionInDays')
+    if kind == MYSQL:
+        fields.append('backupRetentionDays=properties.backup.backupRetentionDays')
     return f"Resources | where type =~ '{kind}' | project id,name,type,subscriptionId,location," + ','.join(fields)
 
 
@@ -78,7 +86,8 @@ def collect(selected, call):
     for kind, label in ((STORAGE, 'Azure Storage'), (VAULT, 'Azure Key Vault'),
                         (SQL, 'Azure SQL logical server'), (REGISTRY, 'Azure Container Registry'),
                         (APP_SERVICE, 'App Service and Function Apps'), (COSMOS, 'Azure Cosmos DB'),
-                        (POSTGRES, 'Azure Database for PostgreSQL Flexible Server')):
+                        (POSTGRES, 'Azure Database for PostgreSQL Flexible Server'),
+                        (MYSQL, 'Azure Database for MySQL Flexible Server')):
         try:
             evidence = azure.rg_query(call, subs, query(kind), tenant)
         except ValueError:
@@ -116,6 +125,11 @@ def collect(selected, call):
                 valid = type(retention) is int and 7 <= retention <= 90
                 controls['softDeleteRetentionDays'] = {'value': retention if valid else None,
                                                        'state': 'reported' if valid else 'not_reported'}
+            if kind == MYSQL:
+                retention = item.get('backupRetentionDays')
+                valid = type(retention) is int and 1 <= retention <= 35
+                controls['backupRetentionDays'] = {'value': retention if valid else None,
+                                                   'state': 'reported' if valid else 'not_reported'}
             observed[record.lower()] = {'id': record, 'name': str(item.get('name') or parts[8]),
                                        'type': kind, 'subscriptionId': sub, 'location': str(item.get('location') or ''),
                                        'controls': controls}
@@ -149,4 +163,8 @@ def collect(selected, call):
                 'may not report public access. Authentication modes do not verify actual sign-ins. '
                 'Geo-redundant backup is inventory only, not a recovery verdict; firewall rules, '
                 'private reachability, TLS settings and restore readiness were not assessed.')
+    gaps.append('MySQL evidence is limited to Flexible Server configuration. Backup retention and high '
+                'availability mode are reported settings, not recovery or failover evidence. '
+                'Actual reachability, firewall rules, successful backups, restore tests and regional DR '
+                'were not assessed. Missing values were not assumed.')
     return rows, sources, gaps

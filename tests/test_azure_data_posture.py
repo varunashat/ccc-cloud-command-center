@@ -41,6 +41,8 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
         postgres = resource(sub, posture.POSTGRES, publicNetworkAccess='Disabled', entraAuthentication='Enabled',
                             passwordAuthentication='Enabled', geoRedundantBackup='Disabled',
                             administratorLogin='omit-postgres-login')
+        mysql = resource(sub, posture.MYSQL, publicNetworkAccess='Enabled', highAvailabilityMode='SameZone',
+                         backupRetentionDays=14, fullyQualifiedDomainName='omit-mysql-fqdn')
         other = resource(str(uuid4()), posture.VAULT, purgeProtection=True)
         queries = []
 
@@ -66,6 +68,8 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
                 return {'data': [cosmos]}
             if query == posture.query(posture.POSTGRES):
                 return {'data': [postgres]}
+            if query == posture.query(posture.MYSQL):
+                return {'data': [mysql]}
             return {'data': []}
 
         request = {'channel': 'assessment-hub', 'tenant': directory,
@@ -112,7 +116,15 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
         self.assertEqual(controls['geoRedundantBackup'], {'value': 'Disabled', 'state': 'reported'})
         self.assertIn('geoRedundantBackup', section['csv'])
         self.assertNotIn('omit-postgres-login', raw)
-        self.assertEqual(len(queries), 9)
+        mysql_controls = rows[posture.MYSQL]['controls']
+        self.assertEqual(mysql_controls['publicNetworkAccess']['state'], 'review')
+        self.assertEqual(mysql_controls['highAvailabilityMode'], {'value': 'SameZone', 'state': 'reported'})
+        self.assertEqual(mysql_controls['backupRetentionDays'], {'value': 14, 'state': 'reported'})
+        self.assertIn('backupRetentionDays', section['csv'])
+        self.assertNotIn('omit-mysql-fqdn', raw)
+        self.assertEqual(len(queries), 10)
+        self.assertIn('properties.backup.backupRetentionDays', queries[8])
+        self.assertNotIn('fullyQualifiedDomainName', queries[8])
         self.assertIn('properties.network.publicNetworkAccess', queries[7])
         self.assertNotIn('administratorLogin', queries[7])
         self.assertIn('properties.disableLocalAuth', queries[6])
@@ -135,7 +147,7 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
 
         rows, sources, gaps = posture.collect(selected, call)
         self.assertEqual(rows, [])
-        self.assertEqual([source['status'] for source in sources], ['empty', 'unavailable', 'empty', 'empty', 'empty', 'empty', 'empty'])
+        self.assertEqual([source['status'] for source in sources], ['empty', 'unavailable', 'empty', 'empty', 'empty', 'empty', 'empty', 'empty'])
         self.assertIn('not a control pass', gaps[0])
         self.assertIn('configuration is unavailable', gaps[1])
 
@@ -237,3 +249,26 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
         self.assertEqual([control['state'] for control in rows[0]['controls'].values()],
                          ['not_reported', 'review', 'not_reported', 'reported'])
         self.assertTrue(any('restore readiness' in gap for gap in gaps))
+
+    def test_mysql_invalid_retention_and_unknown_ha_are_not_passes(self):
+        sub = str(uuid4())
+        selected = {'tenant': str(uuid4()), 'subscriptions': [sub]}
+        malformed = resource(sub, posture.MYSQL, highAvailabilityMode='Unknown', backupRetentionDays=True)
+        valid = resource(sub, posture.MYSQL, publicNetworkAccess='Disabled',
+                         highAvailabilityMode='ZoneRedundant', backupRetentionDays=35)
+        valid['id'] = valid['id'].rsplit('/', 1)[0] + '/z-valid'
+        wrong_scope = resource(str(uuid4()), posture.MYSQL, backupRetentionDays=7)
+
+        def call(method, url, body, tenant):
+            self.assertEqual(body['subscriptions'], [sub])
+            self.assertEqual(tenant, selected['tenant'])
+            return {'data': [malformed, valid, wrong_scope] if body['query'] == posture.query(posture.MYSQL) else []}
+
+        rows, sources, gaps = posture.collect(selected, call)
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(c['state'] == 'not_reported' for c in rows[0]['controls'].values()))
+        self.assertEqual([c['state'] for c in rows[1]['controls'].values()],
+                         ['configured', 'reported', 'reported'])
+        self.assertIn({'source': 'Azure Database for MySQL Flexible Server configuration', 'status': 'partial'},
+                      sources)
+        self.assertTrue(any('not recovery or failover evidence' in gap for gap in gaps))
