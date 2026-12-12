@@ -10,7 +10,14 @@ APP_SERVICE = 'microsoft.web/sites'
 COSMOS = 'microsoft.documentdb/databaseaccounts'
 POSTGRES = 'microsoft.dbforpostgresql/flexibleservers'
 MYSQL = 'microsoft.dbformysql/flexibleservers'
+SERVICE_BUS = 'microsoft.servicebus/namespaces'
 SPECS = {
+    SERVICE_BUS: {
+        'localAuthenticationDisabled': ('disableLocalAuth', {True: 'configured', False: 'review'}),
+        'minimumTls': ('minimumTlsVersion', {'1.0': 'review', '1.1': 'review', '1.2': 'configured'}),
+        'publicNetworkAccess': ('publicNetworkAccess', {'Disabled': 'configured', 'Enabled': 'review',
+                                                        'SecuredByPerimeter': 'review'}),
+    },
     MYSQL: {
         'publicNetworkAccess': ('network.publicNetworkAccess', {'Disabled': 'configured', 'Enabled': 'review'}),
         'highAvailabilityMode': ('highAvailability.mode', {'Disabled': 'reported', 'SameZone': 'reported',
@@ -87,7 +94,8 @@ def collect(selected, call):
                         (SQL, 'Azure SQL logical server'), (REGISTRY, 'Azure Container Registry'),
                         (APP_SERVICE, 'App Service and Function Apps'), (COSMOS, 'Azure Cosmos DB'),
                         (POSTGRES, 'Azure Database for PostgreSQL Flexible Server'),
-                        (MYSQL, 'Azure Database for MySQL Flexible Server')):
+                        (MYSQL, 'Azure Database for MySQL Flexible Server'),
+                        (SERVICE_BUS, 'Azure Service Bus')):
         try:
             evidence = azure.rg_query(call, subs, query(kind), tenant)
         except ValueError:
@@ -167,4 +175,6 @@ def collect(selected, call):
                 'availability mode are reported settings, not recovery or failover evidence. '
                 'Actual reachability, firewall rules, successful backups, restore tests and regional DR '
                 'were not assessed. Missing values were not assumed.')
+    gaps.append('Service Bus evidence covers namespace settings only. Queue and topic access, SAS keys, '
+                'role assignments, network rules, private connectivity and actual client TLS were not assessed.')
     return rows, sources, gaps

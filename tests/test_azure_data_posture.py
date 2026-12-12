@@ -43,6 +43,8 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
                             administratorLogin='omit-postgres-login')
         mysql = resource(sub, posture.MYSQL, publicNetworkAccess='Enabled', highAvailabilityMode='SameZone',
                          backupRetentionDays=14, fullyQualifiedDomainName='omit-mysql-fqdn')
+        bus = resource(sub, posture.SERVICE_BUS, publicNetworkAccess='Enabled', minimumTls='1.2',
+                       localAuthenticationDisabled=True, primaryKey='omit-service-bus-key')
         other = resource(str(uuid4()), posture.VAULT, purgeProtection=True)
         queries = []
 
@@ -70,6 +72,8 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
                 return {'data': [postgres]}
             if query == posture.query(posture.MYSQL):
                 return {'data': [mysql]}
+            if query == posture.query(posture.SERVICE_BUS):
+                return {'data': [bus]}
             return {'data': []}
 
         request = {'channel': 'assessment-hub', 'tenant': directory,
@@ -122,7 +126,15 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
         self.assertEqual(mysql_controls['backupRetentionDays'], {'value': 14, 'state': 'reported'})
         self.assertIn('backupRetentionDays', section['csv'])
         self.assertNotIn('omit-mysql-fqdn', raw)
-        self.assertEqual(len(queries), 10)
+        bus_controls = rows[posture.SERVICE_BUS]['controls']
+        self.assertEqual(bus_controls['publicNetworkAccess']['state'], 'review')
+        self.assertEqual(bus_controls['minimumTls']['state'], 'configured')
+        self.assertEqual(bus_controls['localAuthenticationDisabled'], {'value': True, 'state': 'configured'})
+        self.assertIn('localAuthenticationDisabled', section['csv'])
+        self.assertNotIn('omit-service-bus-key', raw)
+        self.assertEqual(len(queries), 11)
+        self.assertIn('properties.minimumTlsVersion', queries[9])
+        self.assertNotIn('primaryKey', queries[9])
         self.assertIn('properties.backup.backupRetentionDays', queries[8])
         self.assertNotIn('fullyQualifiedDomainName', queries[8])
         self.assertIn('properties.network.publicNetworkAccess', queries[7])
@@ -147,7 +159,7 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
 
         rows, sources, gaps = posture.collect(selected, call)
         self.assertEqual(rows, [])
-        self.assertEqual([source['status'] for source in sources], ['empty', 'unavailable', 'empty', 'empty', 'empty', 'empty', 'empty', 'empty'])
+        self.assertEqual([source['status'] for source in sources], ['empty', 'unavailable', 'empty', 'empty', 'empty', 'empty', 'empty', 'empty', 'empty'])
         self.assertIn('not a control pass', gaps[0])
         self.assertIn('configuration is unavailable', gaps[1])
 
@@ -272,3 +284,23 @@ class DataPostureHttpTest(http_fixture.ModernWorkspaceHttpTest):
         self.assertIn({'source': 'Azure Database for MySQL Flexible Server configuration', 'status': 'partial'},
                       sources)
         self.assertTrue(any('not recovery or failover evidence' in gap for gap in gaps))
+
+    def test_service_bus_unknown_tls_and_child_resource_are_not_passes(self):
+        sub = str(uuid4())
+        selected = {'tenant': str(uuid4()), 'subscriptions': [sub]}
+        namespace = resource(sub, posture.SERVICE_BUS, publicNetworkAccess='SecuredByPerimeter',
+                             minimumTls=1.2, localAuthenticationDisabled=False)
+        child = dict(namespace, id=namespace['id'] + '/queues/synthetic')
+        other = resource(str(uuid4()), posture.SERVICE_BUS, publicNetworkAccess='Disabled')
+
+        def call(method, url, body, tenant):
+            self.assertEqual(body['subscriptions'], [sub])
+            self.assertEqual(tenant, selected['tenant'])
+            return {'data': [namespace, child, other] if body['query'] == posture.query(posture.SERVICE_BUS) else []}
+
+        rows, sources, gaps = posture.collect(selected, call)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual([c['state'] for c in rows[0]['controls'].values()],
+                         ['review', 'not_reported', 'review'])
+        self.assertIn({'source': 'Azure Service Bus configuration', 'status': 'partial'}, sources)
+        self.assertTrue(any('Queue and topic access' in gap for gap in gaps))
